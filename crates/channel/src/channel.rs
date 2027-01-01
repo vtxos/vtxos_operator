@@ -141,13 +141,25 @@ impl Channel {
         let mut paying = (0..)
             .zip(&tx.output)
             .filter(|(_, o)| o.script_pubkey == script);
-        let (Some((vout, output)), None, None) = (paying.next(), paying.next(), &self.funding)
-        else {
+        let (Some((vout, output)), None) = (paying.next(), paying.next()) else {
             return Err(Error::WrongFunding);
         };
+        self.fund_output(OutPoint::new(tx.compute_txid(), vout), output, height)
+    }
+
+    /// The same, of one confirmed output.
+    pub fn fund_output(
+        &self,
+        outpoint: OutPoint,
+        output: &TxOut,
+        height: u32,
+    ) -> Result<Self, Error> {
+        if self.funding.is_some() || output.script_pubkey != self.policy.script_pubkey() {
+            return Err(Error::WrongFunding);
+        }
         Ok(Self {
             funding: Some(Funding {
-                outpoint: OutPoint::new(tx.compute_txid(), vout),
+                outpoint,
                 value_sats: output.value.to_sat(),
                 height,
             }),

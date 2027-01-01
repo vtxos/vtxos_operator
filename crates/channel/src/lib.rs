@@ -7,6 +7,7 @@
 mod channel;
 pub mod fixture;
 pub mod joint;
+pub mod ledger;
 mod messages;
 mod operator;
 pub mod policy;
@@ -133,6 +134,8 @@ pub enum Error {
     PaymentPending(String),
     /// The channel is being settled or renewed.
     Closing,
+    /// This channel has taken all the payments it can. It goes on once it has been settled.
+    HistoryFull,
     Overflow,
     InsufficientFunds,
     // The limits.
@@ -171,6 +174,8 @@ pub enum Error {
     /// The operator has no open signing round for this request. Ask for a new proposal.
     NoOpenRound,
     InvalidShare,
+    /// Not the joint key's signature on the transaction it is for.
+    BadSignature,
     BadReceipt,
     // The channel's life.
     BadExpiry,
