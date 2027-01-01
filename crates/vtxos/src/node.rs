@@ -1,0 +1,211 @@
+//! One Bitcoin Core regtest node in a Docker container, driven through `docker exec`.
+
+use std::process::Command;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use bitcoin::consensus::encode::{deserialize_hex, serialize_hex};
+use bitcoin::{Address, Amount, Denomination, Network, OutPoint, Script, Transaction};
+use serde_json::{json, Value};
+
+use crate::Result;
+
+/// btcpayserver/bitcoin:31.0
+pub const IMAGE: &str =
+    "btcpayserver/bitcoin@sha256:a753d6fe3d8051ff03015ec77f068d9698b85b9abe8864a783ed22a572c9dcce";
+
+/// A node with a wallet of its own. It has no network, and its chain lives in memory.
+pub struct Node {
+    name: String,
+    throwaway: bool,
+}
+
+impl Drop for Node {
+    fn drop(&mut self) {
+        if self.throwaway {
+            let _ = docker(&["kill", &self.name]);
+        }
+    }
+}
+
+impl Node {
+    /// For one run. It stops with this value, or after 15 minutes if the run is killed.
+    pub fn throwaway(options: &[&str]) -> Result<Self> {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let (process, n) = (std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+        let name = format!("vtxos-run-{process}-{n}");
+        Self::start(name, true, &["timeout", "900", "bitcoind"], options)
+    }
+
+    /// For the command line. It runs until [`Node::stop`].
+    pub fn lasting(name: &str) -> Result<Self> {
+        Self::start(name.into(), false, &["bitcoind"], &[])
+    }
+
+    /// The node an earlier command started.
+    pub fn attach(name: &str) -> Result<Self> {
+        let node = Self {
+            name: name.into(),
+            throwaway: false,
+        };
+        node.height().map_err(|error| {
+            format!("no node answers for this folder; start one with `vtxos up` ({error})")
+        })?;
+        Ok(node)
+    }
+
+    pub fn stop(self) -> Result<()> {
+        docker(&["kill", &self.name]).map(drop)
+    }
+
+    fn start(name: String, throwaway: bool, program: &[&str], options: &[&str]) -> Result<Self> {
+        let container = [
+            &["run", "--detach", "--rm", "--name", &name][..],
+            &["--label", "vtxos-poc", "--network", "none"],
+            &["--cpus", "1", "--memory", "512m", "--tmpfs", "/data"],
+            &["--entrypoint", program[0], IMAGE],
+            &program[1..],
+        ];
+        let bitcoind = [
+            &["-regtest", "-datadir=/data", "-listen=0", "-dbcache=16"][..],
+            &["-fallbackfee=0.0001", "-txospenderindex=1"],
+            options,
+        ];
+        docker(&[container.concat(), bitcoind.concat()].concat())?;
+        let node = Self { name, throwaway };
+        node.text(&["-rpcwait", "-rpcwaittimeout=30", "createwallet", "regtest"])?;
+        Ok(node)
+    }
+
+    /// Runs one RPC.
+    fn text(&self, command: &[&str]) -> Result<String> {
+        let cli = ["exec", &self.name, "bitcoin-cli", "-regtest"];
+        docker(&[&cli[..], &["-datadir=/data"], command].concat())
+    }
+
+    fn json(&self, command: &[&str]) -> Result<Value> {
+        Ok(serde_json::from_str(&self.text(command)?)?)
+    }
+
+    /// As the node reports it, like `/Satoshi:31.0.0/`.
+    pub fn version(&self) -> Result<String> {
+        string(&self.json(&["getnetworkinfo"])?["subversion"])
+    }
+
+    pub fn height(&self) -> Result<u32> {
+        Ok(self.text(&["getblockcount"])?.parse()?)
+    }
+
+    pub fn mine(&self, blocks: u32) -> Result<()> {
+        // Zero is how a caller says the height is already there.
+        if blocks > 0 {
+            self.text(&["-generate", &blocks.to_string()])?;
+        }
+        Ok(())
+    }
+
+    /// Mines up to and including this height.
+    pub fn mine_to(&self, height: u32) -> Result<()> {
+        self.mine(height.saturating_sub(self.height()?))
+    }
+
+    /// Pays `sats` to a script and confirms it. Returns the transaction and its block's height.
+    pub fn deposit(&self, script: &Script, sats: u64) -> Result<(Transaction, u32)> {
+        let address = Address::from_script(script, Network::Regtest)?.to_string();
+        let amount = Amount::from_sat(sats).to_string_in(Denomination::Bitcoin);
+        let txid = self.text(&["sendtoaddress", &address, &amount])?;
+        self.mine(1)?;
+        let found = self.json(&["gettransaction", &txid])?;
+        Ok((transaction(&found["hex"])?, number(&found["blockheight"])?))
+    }
+
+    /// Why the mempool would refuse a transaction, or its virtual size if it would not.
+    pub fn check(&self, tx: &Transaction) -> Result<std::result::Result<u64, String>> {
+        let txs = json!([serialize_hex(tx)]).to_string();
+        let result = &self.json(&["testmempoolaccept", &txs])?[0];
+        Ok(if result["allowed"] == true {
+            Ok(result["vsize"].as_u64().ok_or("no vsize")?)
+        } else {
+            Err(string(&result["reject-reason"])?)
+        })
+    }
+
+    /// Broadcasts a transaction and mines it into the next block. Returns that block's height.
+    pub fn confirm(&self, tx: &Transaction) -> Result<u32> {
+        self.text(&["sendrawtransaction", &serialize_hex(tx)])?;
+        self.mine(1)?;
+        self.confirmed(tx)
+    }
+
+    /// Broadcasts a parent and the child that pays for it, and mines both.
+    pub fn confirm_package(&self, parent: &Transaction, child: &Transaction) -> Result<u32> {
+        let txs = json!([serialize_hex(parent), serialize_hex(child)]).to_string();
+        let result = self.json(&["submitpackage", &txs])?;
+        if result["package_msg"] != "success" {
+            return Err(format!("package refused: {result}").into());
+        }
+        self.mine(1)?;
+        self.confirmed(child)?;
+        self.confirmed(parent)
+    }
+
+    /// Mines exactly these transactions, past the mempool's own rules. What is refused here breaks
+    /// a consensus rule.
+    pub fn mine_exactly(&self, txs: &[&Transaction]) -> Result<u32> {
+        let address = self.text(&["getnewaddress"])?;
+        let txs = json!(txs.iter().map(|tx| serialize_hex(*tx)).collect::<Vec<_>>());
+        self.text(&["generateblock", &address, &txs.to_string()])?;
+        self.height()
+    }
+
+    fn confirmed(&self, tx: &Transaction) -> Result<u32> {
+        let (found, height) = (self.spender(tx.input[0].previous_output)?)
+            .ok_or("the transaction did not confirm")?;
+        if found != *tx {
+            return Err("another transaction confirmed instead".into());
+        }
+        Ok(height)
+    }
+
+    /// The confirmed transaction that spent an output, and its height.
+    pub fn spender(&self, output: OutPoint) -> Result<Option<(Transaction, u32)>> {
+        let outputs = json!([{ "txid": output.txid, "vout": output.vout }]).to_string();
+        let options = json!({ "mempool_only": false, "return_spending_tx": true }).to_string();
+        let found = &self.json(&["gettxspendingprevout", &outputs, &options])?[0];
+        let Some(block) = found["blockhash"].as_str() else {
+            return Ok(None);
+        };
+        let header = self.json(&["getblockheader", block])?;
+        let tx = transaction(&found["spendingtx"])?;
+        Ok(Some((tx, number(&header["height"])?)))
+    }
+
+    /// Size in vB and fee in sats of a confirmed transaction, both worked out by the node.
+    pub fn measure(&self, tx: &Transaction, height: u32) -> Result<(u64, u64)> {
+        let block = self.text(&["getblockhash", &height.to_string()])?;
+        let txid = tx.compute_txid().to_string();
+        let found = self.json(&["getrawtransaction", &txid, "2", &block])?;
+        let fee = Amount::from_btc(found["fee"].as_f64().ok_or("no fee")?)?;
+        Ok((found["vsize"].as_u64().ok_or("no vsize")?, fee.to_sat()))
+    }
+}
+
+fn docker(arguments: &[&str]) -> Result<String> {
+    let output = (Command::new("docker").args(arguments).output())
+        .map_err(|error| format!("cannot run docker: {error}"))?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().into());
+    }
+    Ok(String::from_utf8(output.stdout)?.trim().into())
+}
+
+fn string(value: &Value) -> Result<String> {
+    Ok(value.as_str().ok_or("expected a string")?.into())
+}
+
+fn number(value: &Value) -> Result<u32> {
+    Ok(value.as_u64().ok_or("expected a number")?.try_into()?)
+}
+
+fn transaction(hex: &Value) -> Result<Transaction> {
+    Ok(deserialize_hex(hex.as_str().ok_or("expected hex")?)?)
+}

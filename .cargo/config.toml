@@ -1,0 +1,3 @@
+# Every regtest test starts its own bitcoind container; four at a time is plenty.
+[env]
+RUST_TEST_THREADS = "4"

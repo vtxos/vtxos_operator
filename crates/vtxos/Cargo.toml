@@ -1,0 +1,12 @@
+[package]
+name = "vtxos"
+description = "Regtest runs, benchmarks and a command line for the channel"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+bitcoin.workspace = true
+channel = { path = "../channel" }
+rand_core.workspace = true
+serde_json.workspace = true
