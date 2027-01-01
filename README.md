@@ -4,22 +4,38 @@ One user deposits bitcoin once, then pays several services off-chain through an 
 operator stops cooperating, the user can take back everything that was not settled, alone, from a
 block that is fixed when the deposit confirms.
 
+The operator runs in an enclave, as two guests of the
+[enclave runtime](https://github.com/vtxos/runtime). Outside it are only the user's wallet and a
+Bitcoin node.
+
 This is a proof of concept for Bitcoin Core regtest, with test keys and simulated services. It is
 not ready for real money; see [Limits of this prototype](#limits-of-this-prototype). The
 measurements are in [RESULTS.md](RESULTS.md).
 
 ## Try it
 
-You need Docker and [rustup](https://rustup.rs). The Rust version, every dependency and the Bitcoin
-Core 31.0 image are pinned; the first build and the first `vtxos up` download them. Run everything
-from this folder: `vtxos` keeps its state in `./data` and starts one node per folder.
+You need:
+
+- Docker and [rustup](https://rustup.rs). The Rust version, every dependency and the Bitcoin Core
+  31.0 image are pinned, and the first build and the first `vtxos up` download them.
+- The runtime's repository beside this one, in `../enclave-runtime-services`, on its branch
+  `feat/guests`.
+- wasi-sdk, which that repository's `scripts/wasi-sdk.sh` installs.
 
 ```sh
+scripts/build-guests.sh
 cargo build
-export PATH="$PWD/target/debug:$PATH"
+cargo build --manifest-path enclave/Cargo.toml    # includes the whole runtime: slow the first time
+export PATH="$PWD/target/debug:$PWD/enclave/target/debug:$PATH"
+```
 
+`vtxos` is the user's wallet. It keeps its state in `./data` and starts one node for each folder.
+`dev-enclave` is the real runtime with both guests, as an ordinary program on this machine.
+
+```sh
 vtxos up                  # Bitcoin Core in a container, at block 101
-vtxos address 29          # makes the keys and the address; the user can leave 29 blocks after the deposit
+dev-enclave               # in a second terminal, in the same folder; it runs until Ctrl-C
+vtxos address 29          # registers with the enclave; the user can leave 29 blocks after the deposit
 vtxos board 100000        # deposits 100,000 sats, confirmed in block 102
 ```
 
@@ -46,35 +62,33 @@ state         S4
   service C   10,000 sats
   change      54,000 sats
   fee         1,000 sats for 266 vB
+operator      agrees
 ```
 
-Settle. Then delete the operator's file and leave without it.
+Now leave it alone. Nobody asks for it, and the operator settles six blocks before the last safe
+one:
 
 ```sh
-vtxos settle              # S4 confirms in block 103, and its change keeps the same exit block
-rm data/operator.json     # the operator is gone
-vtxos mine 27             # up to block 130
+vtxos mine 22             # up to block 124; the settlement guest looks once a second here
+vtxos mine 1              # its transaction confirms
+vtxos status              # S4 settled in block 125, and the change keeps the same exit block
+```
+
+Stop the enclave with Ctrl-C. This one keeps everything in memory, so the operator is gone for good.
+The user leaves without it:
+
+```sh
+vtxos mine 5              # up to block 130
 vtxos recover             # the user gets 53,500 sats in block 131
-vtxos down
-rm -r data
-```
-
-The same, with an operator that disappears before it settles anything:
-
-```sh
-vtxos up && vtxos address 29 && vtxos board 100000
-vtxos pay A 20000 && vtxos pay B 10000 && vtxos pay C 10000 && vtxos pay A 5000
-rm data/operator.json
-vtxos mine 28
-vtxos recover             # 99,500 sats in block 131, and what each service is still owed
 vtxos down && rm -r data
 ```
 
-Two more endings, each in place of `vtxos settle`:
+Other endings to try:
 
-- `vtxos settle 1` settles the old state S1. Bitcoin accepts it, and the report names each service's
-  shortfall.
-- `vtxos renew 160` settles S4 and moves the exit to block 161. Only the user can agree to this.
+- Stop the enclave before it settles, then `vtxos mine 28` and `vtxos recover`: the user gets 99,500
+  sats in block 131, and the report names what each service is still owed.
+- `vtxos settle` has the operator settle at once.
+- `vtxos renew 160` settles and moves the exit to block 161. Only the user can agree to this.
 
 `vtxos recover` pays a 500 sat fee unless you name another, as in `vtxos recover 800`. Running
 `vtxos` alone lists every command.
@@ -82,26 +96,48 @@ Two more endings, each in place of `vtxos settle`:
 ## Tests and benchmarks
 
 ```sh
-cargo test                                        # all 58 tests, about a minute
-cargo test -p channel                             # the protocol alone; needs no Docker
+cargo test                                        # 52 tests, half a minute
+cargo test -p channel                             # the rules alone; needs no Docker
+scripts/test-enclave.sh                           # 9 more, with both guests in the real runtime
 vtxos scenarios                                   # the table of endings in RESULTS.md
 vtxos bench                                       # the table of sizes in RESULTS.md
 vtxos fixture | cmp - fixtures/channel.json       # the example channel is reproducible
-cargo clippy --workspace --all-targets -- -D warnings
 ```
 
-At most four nodes run at once, each limited to one CPU and 512 MB, with no network, and they are
-removed when a run ends. If you kill a run, its nodes stop by themselves within 15 minutes, except
-those started by `vtxos up`, which the command-line tests also use. `docker ps --filter
-label=vtxos-poc` lists any that are left, and `docker kill` removes them.
+At most four nodes run at once, each limited to one CPU and 512 MB, and they are removed when a run
+ends. If you kill a run, its nodes stop by themselves within 15 minutes, except those started by
+`vtxos up`. `docker ps --filter label=vtxos-poc` lists any that are left, and `docker kill` removes
+them. Nodes that an enclave has to reach are on a Docker network, `vtxos-enclave`, which gives this
+machine the address 192.168.127.254.
 
 ## How it works
+
+### Where things run
+
+```text
+wallet ───TLS──▶ operator guest ───call──▶ settlement guest ───HTTP──▶ Bitcoin node
+                 └──────────────── enclave ───────────────┘
+```
+
+| | Keeps | Does |
+|---|---|---|
+| Wallet | the user's key, and half of the joint key | checks every settlement before it signs |
+| Operator guest | nothing | talks to the wallet, and has the runtime sign with the other half |
+| Settlement guest | every user's ledger, in the runtime's KV store | checks requests, signs receipts, settles |
+| Bitcoin node | the chain | tells the settlement guest what confirmed, and broadcasts for it |
+
+Each guest is a file of its own, measured into a register of its own. The wallet checks those
+measurements, and the runtime's, before it sends anything.
+
+The runtime and the wallet make the joint key between them when the user registers, and neither ever
+has all of it. This project only uses that key: it has no code for making one. The runtime also tells
+the settlement guest which user a call is for, so no user can act on another's channel.
 
 ### Two outputs, two ways to spend each
 
 ```text
 NUMS = BIP 341's unspendable point, so there is no key path
-AO   = one FROST 2-of-2 key: the user holds half, the operator holds half
+AO   = one FROST 2-of-2 key: the user holds half, the enclave holds half
 A    = the user's own key
 C    = the block that confirms the deposit
 D    = the delay chosen with the address
@@ -127,20 +163,37 @@ builds on it.
 
 ### One payment
 
-1. **Wallet → operator:** a request with the channel, registry version, next sequence number, request
-   ID, service and amount.
-2. **Operator → wallet:** the unsigned settlement and a one-time FROST commitment.
-3. **Wallet → operator:** the wallet builds the settlement again from its own records and refuses any
-   difference. It signs its half with `SIGHASH_DEFAULT`, saves it, and only then sends it.
-4. **Operator → wallet:** the operator checks the half, completes the signature, saves both the state
-   and the signature, and only then returns a receipt.
+1. **Wallet → operator guest:** a request with the channel, registry version, next sequence number,
+   request ID, service and amount.
+2. **Operator guest → settlement guest:** the same. The settlement guest checks the limits, the
+   chain's height and that nothing has spent the deposit, and answers with the unsigned settlement.
+3. **Operator guest → wallet:** that settlement and a one-time FROST commitment.
+4. **Wallet → operator guest:** the wallet builds the settlement again from its own records and
+   refuses any difference. It signs its half with `SIGHASH_DEFAULT`, saves that it did, and only then
+   sends it.
+5. **Operator guest → settlement guest:** the completed signature. The settlement guest builds the
+   transaction once more from its own ledger, verifies the signature on it, stores both the state and
+   the signature, and only then signs a receipt.
+6. **Operator guest → wallet:** the receipt.
 
-The operator never sends the completed signature. With it, the user could broadcast an older state
+The wallet is never sent the completed signature. With it, the user could broadcast an older state
 that pays the services less.
 
 Any step can be repeated after a crash. One request ID is always one payment and one receipt, and the
 same ID with other contents is refused. A payment the wallet has signed counts as spent even without
 a receipt, because the operator can settle it.
+
+### Settling without the user
+
+The runtime wakes the settlement guest when the enclave starts and every minute after that, with
+nobody signed in. When a channel owes a service something and six blocks or fewer are left before H:
+
+1. It stores the signed settlement and that the channel is closing. No payment is accepted after that.
+2. It broadcasts the settlement, and again every minute until it confirms.
+3. The change goes on as the next channel, with the same H.
+
+A new release of either guest finds the ledgers where the last one left them, and settles for users
+who never come back.
 
 ### When payments stop
 
@@ -154,10 +207,13 @@ Both sides check these limits before they sign. They are agreed before the depos
 | `min_blocks_left` | 6 | H is fewer than 6 blocks away |
 | `max_fee_sats` | 1,000 | (before the deposit) the operator asks for a higher fee |
 
+A channel also takes at most 3,000 payments before it has to be settled, so that its ledger always
+fits into the KV store.
+
 ### A receipt
 
-The operator signs every field below with a separate receipt key, so a service can check a receipt
-without trusting the user. This is the receipt for S4 from
+The settlement guest signs every field below with a separate receipt key, so a service can check a
+receipt without trusting the user. This is the receipt for S4 from
 [fixtures/channel.json](fixtures/channel.json), which holds the whole example channel: keys, scripts,
 transactions S1 to S4 and their receipts.
 
@@ -166,19 +222,41 @@ transactions S1 to S4 and their receipts.
   "obligation": {
     "cumulative_sats": 25000,
     "request": {
-      "channel": "0db284cb0bb4479ff5dc20d77c6f08ff9185f71c507487d04a9309eade079ad9:0",
+      "channel": "f8bcd4b21364205bbb6a0fdd38d60e07fa1cfb2e2c36aa44d2ebe0f4bf291776:0",
       "id": "payment-4",
       "registry_version": 1,
       "sats": 5000,
       "sequence": 4,
       "service": "A"
     },
-    "settlement_digest": "ae0a32517e5c76b297e365cf46de59676419ff3f514f2cafb69a5a04d4b07d83",
-    "settlement_txid": "14f31361a5a5b77a9e4fd5cf419776fb60422c59dbf933f18e877dbe8e4df411"
+    "settlement_digest": "70afdaa9e1cda35a2e0d04d51a4c550384503e60227e19db363ccee6ab279a39",
+    "settlement_txid": "71db603496981f7e1c5d9e7b3856cb1931ca166d8015981a03010842ed2f1ba6"
   },
-  "signature": "fef7794d1942f3a83492308b4ad27506976488f3d27c49d1d6927fcfd19c4a94faf14ff2c53b456296e412b2e38b80e5c6b035fc7aca3f8e8f9c462b2c571ea4"
+  "signature": "a6903c661bad040a4191c794ff4d57172534fad2e3e1b45e8c6dba8cedcb256b523fb4e45476f1016c2e849ac88d2791a9fb3fb76499e09d82d9756e71ce1ee8"
 }
 ```
+
+## Deploying the guests
+
+How several guests are deployed is in the runtime's `docs/GUESTS.md`. What these two need:
+
+- **Operator guest:** nothing. Its file goes up as `scripts/build-guests.sh` built it.
+- **Settlement guest:** its settings, written into its file, where they are measured with its code:
+
+  ```sh
+  cp guests/target/wasm32-wasip2/release/settlement.wasm .
+  ../enclave-runtime-services/tests/qemu/guest-env.py settlement.wasm \
+      AEGIRA_GUEST_ID=settlement \
+      TERMS="$(jq -c .agreement fixtures/channel.json)" \
+      NODE_URL=https://node.example/
+  ```
+
+- **Two secrets** for the settlement guest: `RECEIPT_KEY`, 32 random bytes in hex, and `NODE_AUTH`,
+  the node's `user:password`. The terms name no receipt key of their own: the guest fills in the one
+  that belongs to the secret.
+- **The KV store**, which a deployment has to turn on.
+- **A Bitcoin node** with `-txospenderindex=1`, at a public HTTPS address. The runtime lets guests
+  reach nothing else.
 
 ## What can go wrong
 
@@ -186,11 +264,12 @@ transactions S1 to S4 and their receipts.
 
 A receipt is the operator's promise, not a claim on the deposit. From block H + 1 the user can take
 back the whole deposit, including money already promised to services. If no settlement has confirmed
-by then, the services hold receipts that nothing on-chain backs. This happens when the operator
-disappears, loses its file or waits too long.
+by then, the services hold receipts that nothing on-chain backs. This happens when the enclave is
+switched off until then, its data is deleted, or its node does not pass the settlement on.
 
 Settling an old state causes a smaller loss of the same kind. Every state the operator accepted stays
-valid, and Bitcoin does not know which came last.
+valid, and Bitcoin does not know which came last. The settlement guest keeps only the last one, but
+whoever runs the enclave's host can put an older copy of its data back.
 
 A receipt proves who owes what, but it does not pay. Services limit their loss by choosing an operator
 they trust, keeping the unsettled amount small, and having it settle often and well before H.
@@ -215,12 +294,16 @@ on a generous fee and settle early.
 
 | Who | Can | Cannot |
 |---|---|---|
-| Operator | refuse payments, disappear, or settle any state the user signed, receipt or not | take the user's money, pay a script outside the registry, change the fee, or move the exit |
-| User | from block H + 1, take back everything that is not settled | broadcast a settlement, or spend alone before H + 1 |
+| User | from block H + 1, take back everything that is not settled | broadcast a settlement, spend alone before H + 1, or touch another user's channel |
+| Whoever runs the enclave's host | switch it off, delete its stored data or put older data back | read or alter that data, sign anything, or take the user's money |
+| Whoever runs the enclave's node | hide or invent deposits and blocks, and hold settlements back | take the user's money |
+| Whoever releases the guests | all that an operator can: refuse payments, disappear, or settle any state the user signed, receipt or not | take the user's money, pay a script outside the registry, change the fee, or move the exit |
 | Service | prove what the operator owes it | make anyone settle |
-| Thief with `wallet.json` | pay registered services through the operator, and take the rest from block H + 1 | spend elsewhere before then |
-| Thief with `operator.json` | settle any accepted state, and sign false receipts | take the user's money |
-| Thief with both files | take everything at once | |
+| Thief with the wallet's `data` folder | pay registered services, and take the rest from block H + 1 | spend elsewhere before then |
+
+The user's money does not depend on the enclave: the wallet signs nothing that could take it, and
+leaves with its own file. What the enclave adds is for the services. Nobody can read the operator's
+keys out of it, or change its ledger by hand.
 
 Each side trusts its own node for which transactions confirmed, and where. Wait until a reorganisation
 of the deposit is unlikely before the first payment. If the deposit moved to another block, its own
@@ -229,34 +312,38 @@ one block, because this is regtest.
 
 ### Limits of this prototype
 
-- **Cryptography.** The FROST code is the `threshold` crate from
-  [vtxos/runtime](https://github.com/vtxos/runtime). Its `docs/PRODUCTION_READINESS.md` lists an open
-  blocker for mainnet, R12, about that crate's arithmetic.
-- **Keys.** They sit unencrypted in `data/`, readable only by your user, and are not wiped from
-  memory.
+- **Enclave.** It has run on regtest and in the runtime's emulator, never on AWS Nitro hardware.
+  Mainnet is blocked by what [vtxos/runtime](https://github.com/vtxos/runtime) lists in
+  `docs/PRODUCTION_READINESS.md`, among it R12, about the arithmetic of its FROST crate.
+- **Keys.** The command line keeps them unencrypted in `data/`, readable only by your user. A real
+  wallet would get the secret in `login.json` from a passkey.
 - **Backups.** Copy `wallet.json` once the deposit confirms, and again after every renewal. That copy
   can leave alone, and finds its change after a settlement. It does not know about later payments, so
   the operator refuses new ones from it. A copy from before a renewal does not know the new exit block
   and reports `LostChange`.
-- **Scope.** One user per operator file, and one deposit per address. A second deposit to the same
+- **Scope.** One channel for each user, and one deposit for each address. A second deposit to the same
   address is not tracked.
-- **Transport.** The messages can be serialised, but there is no network between the two sides. The
-  command line runs both, with separate files and one shared node.
+- **Load.** The settlement guest serves one call at a time and settles roughly a hundred channels a
+  minute, so more than that should not fall due together.
 - **Privacy.** Payout and change scripts are reused, so anyone can link a channel's settlements.
 
 ## Changes from the task brief
 
 | `VTXOS-Claude-Task.md` | Here | Why |
 |---|---|---|
-| The cooperative leaf checks two signatures | It checks one, by a FROST 2-of-2 key | Reuses the runtime's tested FROST code |
+| The cooperative leaf checks two signatures | It checks one, by a FROST 2-of-2 key | The runtime makes such a key for every user |
 | The deposit is locked to height H | It is locked for D blocks after it confirms | A late deposit would otherwise shorten the channel |
 | Change returns to the deposit's script | It goes to one script locked to H, the same for every settlement | The deposit's relative lock would start again |
 | The user sends a signature | The user sends half of one, after the operator's commitment | FROST signing takes both sides |
+| User and operator run in one program | The operator runs in an enclave, and the wallet reaches it over TLS | That is where it has to end up |
 
 ## Layout
 
-- `crates/channel`: the protocol, with no access to a chain. Scripts are in `policy.rs`, FROST in
-  `joint.rs`, transactions, checks and limits in `channel.rs`, the two sides in `wallet.rs` and
-  `operator.rs`, and the state files in `store.rs`.
-- `crates/vtxos`: the node container, the scenarios, the benchmarks and the command line.
+- `crates/channel`: the rules, with no access to a chain, a network or the joint key. Scripts are in
+  `policy.rs`, transactions, checks and limits in `channel.rs`, the two sides in `wallet.rs` and
+  `ledger.rs`, and what they send each other in `messages.rs`.
+- `guests/operator`, `guests/settlement`: the two guests.
+- `crates/vtxos`: the command line, the wallet's connection to an enclave, the node container, the
+  scenarios and the benchmarks.
+- `enclave`: `dev-enclave`, and the tests that need an enclave.
 - `fixtures/channel.json`: the example channel, written by `vtxos fixture`.

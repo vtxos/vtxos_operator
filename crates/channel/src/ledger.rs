@@ -1,12 +1,12 @@
-//! The operator's rules for one user's channel, and its record of what was paid.
+//! The operator's rules for one user's channel, and its record of what was paid. The settlement
+//! guest keeps one ledger for each user.
 //!
-//! No private key is in here and nothing is signed here, so this part can run away from the keys:
-//! the settlement guest keeps one ledger for each user, and [`crate::Operator`] is a ledger with
-//! its keys and a file. Every change is made in memory; the caller stores it before acting on it.
+//! No private key is in here and nothing is signed here. Every change is made in memory, and the
+//! caller stores it before acting on it.
 
 use bitcoin::secp256k1::schnorr::Signature;
 use bitcoin::secp256k1::{Message, SECP256K1};
-use bitcoin::Transaction;
+use bitcoin::{OutPoint, TapSighash, Transaction, TxOut};
 use serde::{Deserialize, Serialize};
 
 use crate::channel::{Agreement, Channel, Report, State};
@@ -15,9 +15,10 @@ use crate::policy::Policy;
 use crate::Error;
 
 /// Payments one channel takes before it has to be settled, and how many older ones stay on record
-/// after that. The settlement guest stores a ledger as one value of at most 4 MiB.
-// ponytail: about 500 bytes each, read and written with every payment. Keep each obligation under
-// a key of its own to lift the limit.
+/// after that. The settlement guest stores a ledger as one value of at most 4 MiB, and one that
+/// did not fit could not be settled either.
+// ponytail: some 500 bytes each, read and written with every payment. Keep each obligation under a
+// key of its own to lift the limit.
 pub const MAX_PAYMENTS: usize = 3_000;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -35,16 +36,6 @@ pub struct Ledger {
     /// The later exit block of a renewal that may have been broadcast.
     renewal: Option<u32>,
     reports: Vec<Report>,
-}
-
-/// What a request still needs.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Proposed {
-    /// Nothing: it was accepted before, and this is what was promised.
-    Accepted(Obligation),
-    /// Both halves of a signature on this settlement.
-    Sign(Transaction),
 }
 
 impl Ledger {
@@ -99,9 +90,10 @@ impl Ledger {
         Ok(())
     }
 
-    /// Takes the channel with its confirmed deposit, as the operator's own node reports it.
-    pub fn fund(&mut self, funded: Channel) {
-        self.channel = funded;
+    /// Records the confirmed deposit, as the operator's own node reports it.
+    pub fn fund(&mut self, deposit: OutPoint, output: &TxOut, height: u32) -> Result<(), Error> {
+        self.channel = self.channel.fund_output(deposit, output, height)?;
+        Ok(())
     }
 
     fn next(&self, request: &Request, tip: u32) -> Result<(State, Transaction), Error> {
@@ -114,13 +106,20 @@ impl Ledger {
         self.channel.next(&self.state, request, tip)
     }
 
-    /// What a request needs before it can be accepted. Changes nothing.
-    pub fn propose(&self, request: &Request, tip: u32) -> Result<Proposed, Error> {
+    /// What was promised for a request that was accepted before.
+    pub fn accepted(&self, request: &Request) -> Result<Option<Obligation>, Error> {
         match (self.obligations.iter()).find(|known| known.request.id == request.id) {
-            None => Ok(Proposed::Sign(self.next(request, tip)?.1)),
-            Some(known) if known.request == *request => Ok(Proposed::Accepted(known.clone())),
+            None => Ok(None),
+            Some(known) if known.request == *request => Ok(Some(known.clone())),
             Some(_) => Err(Error::ReusedRequestId(request.id.clone())),
         }
+    }
+
+    /// The settlement a new request leads to, and the digest to sign it by. Changes nothing.
+    pub fn propose(&self, request: &Request, tip: u32) -> Result<(Transaction, TapSighash), Error> {
+        let (_, tx) = self.next(request, tip)?;
+        let digest = self.channel.joint_digest(&tx)?;
+        Ok((tx, digest))
     }
 
     /// Accepts a request with the joint signature on its settlement, and returns what that
@@ -131,7 +130,7 @@ impl Ledger {
         signature: &Signature,
         tip: u32,
     ) -> Result<Obligation, Error> {
-        if let Proposed::Accepted(known) = self.propose(request, tip)? {
+        if let Some(known) = self.accepted(request)? {
             return Ok(known);
         }
         let (state, tx) = self.next(request, tip)?;
@@ -154,32 +153,29 @@ impl Ledger {
     /// Stops all payments, and returns the settlement of the last state to broadcast. Asked again,
     /// it returns what is already ending the channel.
     pub fn close(&mut self) -> Result<Transaction, Error> {
-        match (&self.closing, self.signature) {
-            (Some(closing), _) => Ok(closing.clone()),
-            (None, Some(signature)) => self.settle(&self.state.clone(), &signature),
-            (None, None) => Err(Error::NothingToSettle),
+        if let Some(closing) = &self.closing {
+            return Ok(closing.clone());
         }
-    }
-
-    /// Ends the channel with this state, whichever it is.
-    pub(crate) fn settle(
-        &mut self,
-        state: &State,
-        signature: &Signature,
-    ) -> Result<Transaction, Error> {
-        let tx = (self.channel).settlement(state, self.channel.expiry_height()?)?;
-        let tx = self.channel.complete(tx, signature);
+        let signature = self.signature.ok_or(Error::NothingToSettle)?;
+        let tx = (self.channel).settlement(&self.state, self.channel.expiry_height()?)?;
+        let tx = self.channel.complete(tx, &signature);
         self.closing = Some(tx.clone());
         Ok(tx)
     }
 
-    /// The transaction a renewal needs signed. One that was cut short can be asked for again, but
-    /// nothing overtakes a settlement.
-    pub fn propose_renewal(&self, renewal: &Renewal, tip: u32) -> Result<Transaction, Error> {
+    /// The transaction a renewal leads to, and the digest to sign it by. One that was cut short
+    /// can be asked for again, but nothing overtakes a settlement.
+    pub fn propose_renewal(
+        &self,
+        renewal: &Renewal,
+        tip: u32,
+    ) -> Result<(Transaction, TapSighash), Error> {
         if self.closing.is_some() && self.renewal != Some(renewal.expiry_height) {
             return Err(Error::Closing);
         }
-        self.channel.renewed(&self.state, renewal, tip)
+        let tx = self.channel.renewed(&self.state, renewal, tip)?;
+        let digest = self.channel.joint_digest(&tx)?;
+        Ok((tx, digest))
     }
 
     /// Ends the channel with a renewal, and returns it to broadcast.
@@ -189,7 +185,7 @@ impl Ledger {
         signature: &Signature,
         tip: u32,
     ) -> Result<Transaction, Error> {
-        let tx = self.propose_renewal(renewal, tip)?;
+        let (tx, _) = self.propose_renewal(renewal, tip)?;
         self.verify(&tx, signature)?;
         let tx = self.channel.complete(tx, signature);
         self.closing = Some(tx.clone());
@@ -198,19 +194,23 @@ impl Ledger {
     }
 
     /// Records a confirmed spend, flags what services are still owed, and carries on with the
-    /// change if there is any. `older` are accepted states besides the last one, which the report
-    /// can only name if it is told of them.
-    pub fn confirm(
-        &mut self,
-        older: &[State],
-        spend: &Transaction,
-        height: u32,
-    ) -> Result<Report, Error> {
-        let known = [older, std::slice::from_ref(&self.state)].concat();
+    /// change if there is any.
+    pub fn confirm(&mut self, spend: &Transaction, height: u32) -> Result<Report, Error> {
+        let (ended, txid) = (self.channel.funding()?.outpoint, spend.compute_txid());
+        // The state this transaction settles, or the last one if it settles none.
+        let mut state = State::default();
+        for paid in (self.obligations.iter()).filter(|o| o.request.channel == ended) {
+            state.sequence = paid.request.sequence;
+            let service = paid.request.service.clone();
+            state.paid.insert(service, paid.cumulative_sats);
+            if paid.settlement_txid == txid {
+                break;
+            }
+        }
         let mut heights = vec![self.channel.expiry_height()?];
         heights.extend(self.renewal);
         let (report, channel) =
-            (self.channel).reconcile(&self.state, &known, &heights, spend, height)?;
+            (self.channel).reconcile(&self.state, &[state], &heights, spend, height)?;
         self.channel = channel;
         self.state = State::default();
         self.signature = None;

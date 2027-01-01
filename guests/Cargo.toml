@@ -1,0 +1,17 @@
+# The two guests. A workspace of their own, because they are built for wasm32-wasip2 only. Build
+# both with scripts/build-guests.sh.
+[workspace]
+members = ["operator", "settlement"]
+resolver = "2"
+
+[workspace.dependencies]
+bitcoin = { version = "=0.32.103", features = ["base64"] }
+channel = { path = "../crates/channel" }
+enclave-wit = { path = "../../enclave-runtime-services/wit" }
+serde = "=1.0.230"
+serde_json = "=1.0.157"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1

@@ -1,17 +1,20 @@
-//! `vtxos`: both sides of a channel from one command line, on regtest.
+//! `vtxos`: a user's wallet on regtest, from the command line. The operator it talks to runs in an
+//! enclave.
 //!
-//! The two sides keep separate files, `./data/wallet.json` and `./data/operator.json`, and this
-//! program passes their messages across.
+//! Everything is in `./data`: `wallet.json`, which is all the user needs to leave alone;
+//! `login.json`, which signs in to the enclave; and `enclave.json`, which says which one that is.
 
-use std::env;
 use std::path::Path;
 use std::process::ExitCode;
+use std::{env, fs};
 
 use bitcoin::hashes::{sha256, Hash};
-use bitcoin::{Address, Network, Transaction};
-use channel::{fixture, own_key, Channel, Operator, Report, Spend, Wallet};
+use bitcoin::{Address, Network};
+use channel::{fixture, own_key, Report, Saved, Spend, Status, Wallet};
 use rand_core::{OsRng, RngCore};
-use vtxos::node::Node;
+use serde::{Deserialize, Serialize};
+use vtxos::enclave::{Remote, WalletRecord, TARGET};
+use vtxos::node::{reachable_address, Node, URL};
 use vtxos::scenarios::{home, thousands, REFUND_FEE_SATS};
 use vtxos::{bench, scenarios, Result};
 
@@ -19,15 +22,15 @@ const USAGE: &str = "\
 usage: vtxos <command>
 
   up                         start a regtest node for this folder
-  address <blocks>           make the keys and print the deposit address
+  address <blocks>           register with the enclave and print the deposit address
                              (<blocks>: how long after the deposit the user can leave alone)
   board <sats>               deposit, and confirm it
   pay <service> <sats> [id]  pay A, B or C; the same id is always the same payment
-  status                     what both sides know
-  settle [sequence]          the operator settles the latest state, or an older one
-  renew <height>             the user agrees to a later exit block
+  status                     what the wallet knows, and whether the operator agrees
+  settle                     ask the operator to settle now
+  renew <height>             agree to a later exit block
   mine <blocks>              let time pass
-  recover [fee]              the user leaves alone, without the operator's file
+  recover [fee]              leave alone, without the operator
   down                       stop the node and forget its chain
 
   scenarios                  run every ending on its own chain and print the results
@@ -36,6 +39,8 @@ usage: vtxos <command>
 ";
 
 const DATA: &str = "data";
+const WALLET: &str = "data/wallet.json";
+const LOGIN: &str = "data/login.json";
 
 fn main() -> ExitCode {
     let arguments: Vec<String> = env::args().skip(1).collect();
@@ -57,8 +62,7 @@ fn run(arguments: &[&str]) -> Result<()> {
         ["pay", service, sats] => pay(service, sats.parse()?, None),
         ["pay", service, sats, id] => pay(service, sats.parse()?, Some(id)),
         ["status"] => status(),
-        ["settle"] => settle(None),
-        ["settle", sequence] => settle(Some(sequence.parse()?)),
+        ["settle"] => settle(),
         ["renew", height] => renew(height.parse()?),
         ["mine", blocks] => mine(blocks.parse()?),
         ["recover"] => recover(REFUND_FEE_SATS),
@@ -87,31 +91,38 @@ fn node() -> Result<Node> {
     Node::attach(&node_name()?)
 }
 
-/// Both sides, caught up with the chain.
-fn both() -> Result<(Node, Wallet, Operator)> {
-    let node = node()?;
-    let wallet = wallet(&node)?;
-    let mut operator = Operator::open(&Path::new(DATA).join("operator.json"))?;
-    while let Some((tx, height)) = spend(&node, operator.channel())? {
-        operator.confirm(&tx, height)?;
-    }
-    Ok((node, wallet, operator))
+/// What signs in to the enclave. A phone's passkey gives a wallet this secret when it is unlocked.
+#[derive(Clone, Serialize, Deserialize)]
+struct Login {
+    passkey: [u8; 32],
+    record: WalletRecord,
 }
 
-/// The user's side alone, caught up with the chain.
+fn operator() -> Result<Remote> {
+    let login: Saved<Login> = Saved::open(Path::new(LOGIN))?;
+    Remote::new(&target()?, &login.passkey, login.record.clone())
+}
+
+fn target() -> Result<vtxos::enclave::Target> {
+    let target = fs::read(TARGET).map_err(|error| format!("{TARGET}: {error}"))?;
+    Ok(serde_json::from_slice(&target)?)
+}
+
+/// The wallet, caught up with the chain.
 fn wallet(node: &Node) -> Result<Wallet> {
-    let mut wallet = Wallet::open(&Path::new(DATA).join("wallet.json"))?;
-    while let Some((tx, height)) = spend(node, wallet.channel())? {
-        describe(&wallet.confirm(&tx, height)?);
-    }
+    let mut wallet = Wallet::open(Path::new(WALLET))?;
+    catch_up(node, &mut wallet)?;
     Ok(wallet)
 }
 
-fn spend(node: &Node, channel: &Channel) -> Result<Option<(Transaction, u32)>> {
-    match &channel.funding {
-        Some(funding) => node.spender(funding.outpoint),
-        None => Ok(None),
+fn catch_up(node: &Node, wallet: &mut Wallet) -> Result<()> {
+    while let Ok(funding) = wallet.channel().funding() {
+        let Some((spend, height)) = node.spender(funding.outpoint)? else {
+            break;
+        };
+        wallet.confirm(&spend, height)?;
     }
+    Ok(())
 }
 
 fn describe(report: &Report) {
@@ -145,35 +156,61 @@ fn up() -> Result<()> {
     if Path::new(DATA).exists() {
         return Err("./data belongs to a chain that is gone; remove it first: rm -r data".into());
     }
-    let node = Node::lasting(&node_name()?)?;
+    let address = reachable_address()?;
+    let node = Node::lasting(&node_name()?, &address)?;
     node.mine(101)?;
+    fs::create_dir(DATA)?;
+    fs::write(URL, format!("http://{address}/"))?;
     println!("{} at block {}", node.version()?, node.height()?);
     Ok(())
 }
 
 fn address(delay: u16) -> Result<()> {
     node()?;
-    let [mut wallet, mut operator] = [[0; 32]; 2];
-    OsRng.fill_bytes(&mut wallet);
-    OsRng.fill_bytes(&mut operator);
-    let mut agreement = fixture::example_agreement();
-    agreement.receipt_key = own_key(&operator).x_only_public_key().0;
-    let (wallet, _) = channel::open(Path::new(DATA), [&wallet, &operator], delay, agreement)?;
+    if Path::new(WALLET).exists() {
+        return Err(format!("{WALLET} already exists").into());
+    }
+    let [mut passkey, mut seed] = [[0; 32]; 2];
+    OsRng.fill_bytes(&mut passkey);
+    OsRng.fill_bytes(&mut seed);
+    let (target, user_key) = (target()?, own_key(&seed));
+    let mut operator = Remote::register(&target, &passkey)?;
+    let record = operator.record().clone();
+    Saved::create(Path::new(LOGIN), Login { passkey, record })?;
+
+    let offered = operator
+        .open(user_key.x_only_public_key().0, delay)?
+        .channel;
+    // What to accept is up to the wallet. This one knows one set of terms.
+    let agreement = fixture::example_agreement();
+    if offered.agreement != agreement {
+        return Err("the operator offers other terms than this wallet knows".into());
+    }
+    let joint_key = operator.joint_key()?;
+    let wallet = Wallet::create(Path::new(WALLET), user_key, joint_key, delay, agreement)?;
+    if offered != *wallet.channel() {
+        return Err("the operator opened another channel than this wallet".into());
+    }
     let script = wallet.channel().policy.script_pubkey();
     println!("{}", Address::from_script(&script, Network::Regtest)?);
     Ok(())
 }
 
 fn board(sats: u64) -> Result<()> {
-    let (node, mut wallet, mut operator) = both()?;
-    if wallet.channel().funding.is_some() {
+    let node = node()?;
+    let (mut wallet, mut operator) = (wallet(&node)?, operator()?);
+    if let Ok(funding) = wallet.channel().funding() {
+        // The last try may have ended before the operator heard of it.
+        operator.fund(funding.outpoint)?;
         return Err("this channel already has its deposit".into());
     }
     let script = wallet.channel().policy.script_pubkey();
     let (deposit, height) = node.deposit(&script, sats)?;
     wallet.fund(&deposit, height)?;
-    operator.fund(&deposit, height)?;
     let channel = wallet.channel();
+    if operator.fund(channel.funding()?.outpoint)?.channel != *channel {
+        return Err("the operator does not see the same deposit".into());
+    }
     println!("deposit       {}", channel.funding()?.outpoint);
     println!("confirmed in  block {height}");
     println!("settle by     block {}", channel.expiry_height()?);
@@ -182,22 +219,43 @@ fn board(sats: u64) -> Result<()> {
 }
 
 fn pay(service: &str, sats: u64, id: Option<&str>) -> Result<()> {
-    let (node, mut wallet, mut operator) = both()?;
+    let node = node()?;
+    let (mut wallet, mut operator) = (wallet(&node)?, operator()?);
     // Numbered by receipts, so that running this again after a crash finishes the same payment.
     let next = format!("payment-{}", wallet.receipts().count() + 1);
     let (id, tip) = (id.unwrap_or(&next), node.height()?);
-    let receipt = channel::pay(&mut wallet, &mut operator, id, service, sats, tip)?;
+    let receipt = (operator.payments()?).pay(&mut wallet, id, service, sats, tip)?;
     println!("{}", serde_json::to_string_pretty(&receipt)?);
     Ok(())
 }
 
 fn status() -> Result<()> {
-    let (node, wallet, operator) = both()?;
-    let (channel, tip) = (wallet.channel(), node.height()?);
+    let node = node()?;
+    let (wallet, tip) = (wallet(&node)?, node.height()?);
     println!("node          {} at block {tip}", node.version()?);
-    for report in operator.reports() {
+    for report in wallet.reports() {
         describe(report);
     }
+    describe_channel(&wallet, tip)?;
+    match operator().and_then(|mut operator| operator.status()) {
+        Err(error) => println!("operator      no answer: {error}"),
+        Ok(Status {
+            closing: Some(txid),
+            ..
+        }) => println!("operator      no more payments: settling with {txid}"),
+        Ok(theirs) if (&theirs.channel, &theirs.state) != (wallet.channel(), &wallet.state()) => {
+            println!(
+                "operator      DISAGREES: {}",
+                serde_json::to_string(&theirs)?
+            )
+        }
+        Ok(_) => println!("operator      agrees"),
+    }
+    Ok(())
+}
+
+fn describe_channel(wallet: &Wallet, tip: u32) -> Result<()> {
+    let channel = wallet.channel();
     let Ok(funding) = channel.funding() else {
         println!("channel       empty");
         return Ok(());
@@ -222,32 +280,35 @@ fn status() -> Result<()> {
         println!("  fee         {} sats for {vsize} vB", thousands(fee));
     }
     if let Some(pending) = wallet.pending() {
-        println!("no receipt    {}", pending.request.id);
-    }
-    if operator.closing() {
-        println!("closing       no more payments");
+        println!("no receipt    {}", pending.id);
     }
     Ok(())
 }
 
-fn settle(sequence: Option<u64>) -> Result<()> {
-    let (node, wallet, mut operator) = both()?;
-    let settlement = operator.close(sequence)?;
-    confirm(&node, (wallet, operator), &settlement)
+fn settle() -> Result<()> {
+    let node = node()?;
+    let mut wallet = wallet(&node)?;
+    let closing = operator()?.close()?;
+    confirm(&node, &mut wallet, &closing)
 }
 
 fn renew(height: u32) -> Result<()> {
-    let (node, mut wallet, mut operator) = both()?;
-    let settlement = channel::renew(&mut wallet, &mut operator, height, node.height()?)?;
-    confirm(&node, (wallet, operator), &settlement)
+    let node = node()?;
+    let mut wallet = wallet(&node)?;
+    let closing = operator()?.renew(&mut wallet, height, node.height()?)?;
+    confirm(&node, &mut wallet, &closing)
 }
 
-fn confirm(node: &Node, sides: (Wallet, Operator), tx: &Transaction) -> Result<()> {
-    let (mut wallet, mut operator) = sides;
-    let height = node.confirm(tx)?;
-    wallet.confirm(tx, height)?;
-    describe(&operator.confirm(tx, height)?);
-    let (vsize, fee) = node.measure(tx, height)?;
+/// Mines what the operator has just broadcast.
+fn confirm(node: &Node, wallet: &mut Wallet, closing: &Status) -> Result<()> {
+    if !closing.closing.is_some_and(|txid| node.holds(txid)) {
+        return Err("the operator has not broadcast anything yet; it keeps trying".into());
+    }
+    node.mine(1)?;
+    catch_up(node, wallet)?;
+    let report = wallet.reports().last().ok_or("nothing was settled")?;
+    describe(report);
+    let (vsize, fee) = node.measure(report.txid, report.height)?;
     println!("  {vsize} vB, {} sats fee", thousands(fee));
     if let Ok(funding) = wallet.channel().funding() {
         let (sats, exit) = (funding.value_sats, wallet.channel().exit_height()?);

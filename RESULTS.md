@@ -38,8 +38,8 @@ Reproduce with `vtxos scenarios`. All but the last run make the four payments fi
 - **Every exit confirmed in the earliest block.** In five of the runs it was first tried one block
   too early, and both the mempool and a block refused it. The other three were already at block 130,
   the last one before the exit.
-- **No exit needed the operator.** Except in the two competing runs, the operator's file was deleted
-  first, and the wallet was restarted from a file that had lost its half of the joint key.
+- **No exit needed the operator.** Except in the two competing runs, the wallet was restarted first,
+  from its own file. That file has no part of the joint key in it.
 - **Competing spends.** After block 130 the refund and S4 are each valid. Whichever confirmed first,
   Core then refused the other, because the deposit was already spent.
 - **Late deposit.** About ten days of blocks passed between making the address and the deposit. The
@@ -77,7 +77,41 @@ The node in this test relays nothing below 5 sat/vB, and S4 was signed at 3.76.
 | Lower the change by 1,000 sats to raise the fee | refused: `Invalid Schnorr signature` |
 | Service A spends its output with a 2,000 sat fee, submitted together with S4 | both confirm in the next block |
 
+## Payments a second
+
+Measured with both guests in the real runtime on one desktop CPU (Intel i7-9700), which also ran the
+wallets and the node. Reproduce with
+`scripts/test-enclave.sh --test enclave -- --ignored --nocapture`.
+
+| Users paying at once | Payments a second, all together |
+|---:|---:|
+| 1 | 36 |
+| 4 | 93 |
+
+Each payment is two messages each way, one joint signature, one stored ledger and one receipt.
+The wallet sends the next one when it has the receipt. Two things make these numbers better than a
+deployment's, and one makes them worse:
+
+- The bucket is in memory. Every payment reads the ledger once for the proposal and once to accept it,
+  and writes it once, so a real bucket adds three round trips.
+- The wallet is on the same machine, so there is no network between it and the enclave.
+- The runtime was built for development, with little optimisation.
+
+A ledger is stored whole, so payments get slower as a channel fills up. These are averages over the
+first few hundred of a channel.
+
 ## Tests
 
-`cargo test` runs 58 tests, and all pass: 37 for the protocol without a node, 19 against Bitcoin Core,
-and 2 that drive the command line, one process per command.
+All 61 pass. `cargo test` runs 52 of them: 33 for the rules without a node, and 19 against Bitcoin
+Core. `scripts/test-enclave.sh` runs the other 9, with both guests in the real runtime:
+
+| Test | What it shows |
+|---|---|
+| The user pays and stays away | A newer settlement guest replaces the one that took the payments, nobody signs in, and S4 still confirms in block 125 |
+| A wallet that cheats | A joint key of its own, a reused request ID, a wrong sequence and a signature on an older state are all refused |
+| A write that fails | No receipt is given for a payment that is not stored, and one that got lost comes back for the same request |
+| A crash before the broadcast | The next enclave broadcasts what the last one had stored |
+| Two users at once | Each has a channel of their own, and neither can pay from or claim the other's |
+| Renewal | Payments go on from the change, and the operator settles at the new height |
+| A refund that came first | The ledger names what each service is still owed |
+| The command line, twice | The README's walkthrough, and every other command, one process each |

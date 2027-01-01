@@ -1,0 +1,25 @@
+# The two guests in the real enclave runtime, in one process: an enclave to try the command line
+# with, and the tests that need one. A workspace of its own, because the runtime is a large build
+# that nothing else here needs. Test it with scripts/test-enclave.sh.
+[workspace]
+
+[package]
+name = "dev-enclave"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+bitcoin = "=0.32.103"
+channel = { path = "../crates/channel" }
+enclave-runtime = { path = "../../enclave-runtime-services/runtime", features = ["testing"] }
+serde_json = "=1.0.157"
+tokio = { version = "1", features = ["rt-multi-thread"] }
+vtxos = { path = "../crates/vtxos" }
+
+[dev-dependencies]
+vtxos-client = { path = "../../enclave-runtime-services/clients/react-native/rust/vtxos-client" }
+
+# Compiling the guests takes the runtime a minute without this, each time an enclave starts.
+[profile.dev.package."*"]
+opt-level = 1

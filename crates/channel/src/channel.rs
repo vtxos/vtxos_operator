@@ -255,6 +255,11 @@ impl Channel {
                 got: request.sequence,
             });
         }
+        // The wallet makes it up, and the operator has to have room for it.
+        let printable = request.id.bytes().all(|byte| matches!(byte, b' '..=b'~'));
+        if !(1..=64).contains(&request.id.len()) || !printable {
+            return Err(Error::BadRequestId);
+        }
         if !registry.payouts.contains_key(&request.service) {
             return Err(Error::UnknownService(request.service.clone()));
         }

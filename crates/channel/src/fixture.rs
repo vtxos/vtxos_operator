@@ -1,4 +1,5 @@
-//! Test keys and the example channel. Anyone can work out these keys: regtest only.
+//! Test keys, the example channel, and a stand-in for the enclave, so that the rules can be run
+//! without one. Anyone can work out these keys: regtest only.
 
 use std::collections::BTreeMap;
 use std::ops::Deref;
@@ -8,14 +9,16 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use bitcoin::absolute::LockTime;
 use bitcoin::consensus::encode::serialize_hex;
 use bitcoin::hashes::{sha256, Hash};
-use bitcoin::secp256k1::{Keypair, SECP256K1};
+use bitcoin::secp256k1::schnorr::Signature;
+use bitcoin::secp256k1::{Keypair, Message, SECP256K1};
 use bitcoin::transaction::Version;
-use bitcoin::{Amount, ScriptBuf, Transaction, TxIn, TxOut};
+use bitcoin::{Amount, ScriptBuf, TapSighash, Transaction, TxIn, TxOut};
 use serde_json::{json, Value};
 
-use crate::{own_key, Agreement, Error, Limits, Operator, Registry, Wallet};
+use crate::policy::{Expiry, Policy};
+use crate::{own_key, Agreement, Error, Ledger, Limits, Obligation, Receipt, Registry, Wallet};
 
-/// The wallet's seed, then the operator's.
+/// Of the user's exit key, and of the operator's receipt key.
 pub const SEEDS: [&[u8; 32]; 2] = [
     b"vtxos regtest test wallet seed 1",
     b"vtxos regtest test operator seed",
@@ -27,9 +30,28 @@ pub const DELAY: u16 = 29;
 /// S1 to S4.
 pub const PAYMENTS: [(&str, u64); 4] = [("A", 20_000), ("B", 10_000), ("C", 10_000), ("A", 5_000)];
 
+fn named_key(name: &str) -> Keypair {
+    own_key(sha256::Hash::hash(format!("vtxos regtest {name}").as_bytes()).as_byte_array())
+}
+
 /// The key a simulated service is paid to.
 pub fn service_key(name: &str) -> Keypair {
-    own_key(sha256::Hash::hash(format!("vtxos regtest service {name}").as_bytes()).as_byte_array())
+    named_key(&format!("service {name}"))
+}
+
+/// One plain key where the joint key A + O goes. An enclave makes that one, and nobody has all of
+/// it.
+pub fn joint_key() -> Keypair {
+    named_key("joint key")
+}
+
+/// What the wallet and the enclave do together.
+pub fn sign(digest: TapSighash) -> Result<Signature, Error> {
+    Ok(SECP256K1.sign_schnorr_no_aux_rand(&Message::from(digest), &joint_key()))
+}
+
+pub fn receipt(obligation: Obligation) -> Receipt {
+    Receipt::sign(obligation, &own_key(SEEDS[1]))
 }
 
 pub fn agreement(services: &[String]) -> Agreement {
@@ -66,13 +88,76 @@ pub fn deposit(script: ScriptBuf) -> Transaction {
     }
 }
 
-/// A wallet and operator with test keys and a deposit in block 102.
-pub fn boarded(dir: &Path, agreement: Agreement) -> Result<(Wallet, Operator), Error> {
-    let (mut wallet, mut operator) = crate::open(dir, SEEDS, DELAY, agreement)?;
+/// Both sides of a new channel, with the wallet's file in `dir`.
+pub fn open(dir: &Path, delay: u16, agreement: Agreement) -> Result<(Wallet, Ledger), Error> {
+    let (user_key, joint_key) = (own_key(SEEDS[0]), joint_key().x_only_public_key().0);
+    let policy = Policy {
+        joint_key,
+        user_key: user_key.x_only_public_key().0,
+        expiry: Expiry::Delay(delay),
+    };
+    let ledger = Ledger::new(policy, agreement.clone())?;
+    let path = dir.join("wallet.json");
+    let wallet = Wallet::create(&path, user_key, joint_key, delay, agreement)?;
+    Ok((wallet, ledger))
+}
+
+/// Tells both sides of the deposit.
+pub fn fund(
+    wallet: &mut Wallet,
+    ledger: &mut Ledger,
+    deposit: &Transaction,
+    height: u32,
+) -> Result<(), Error> {
+    wallet.fund(deposit, height)?;
+    let outpoint = wallet.channel().funding()?.outpoint;
+    let output = &deposit.output[outpoint.vout as usize];
+    ledger.fund(outpoint, output, height)
+}
+
+/// The same, with a deposit in block 102.
+pub fn boarded(dir: &Path, agreement: Agreement) -> Result<(Wallet, Ledger), Error> {
+    let (mut wallet, mut ledger) = open(dir, DELAY, agreement)?;
     let deposit = deposit(wallet.channel().policy.script_pubkey());
-    wallet.fund(&deposit, 102)?;
-    operator.fund(&deposit, 102)?;
-    Ok((wallet, operator))
+    fund(&mut wallet, &mut ledger, &deposit, 102)?;
+    Ok((wallet, ledger))
+}
+
+/// One payment, in the order its messages travel. Running it again with the same ID finishes the
+/// same payment, or returns the same receipt.
+pub fn pay(
+    wallet: &mut Wallet,
+    ledger: &mut Ledger,
+    id: &str,
+    service: &str,
+    sats: u64,
+    tip: u32,
+) -> Result<Receipt, Error> {
+    let request = wallet.request(id, service, sats)?;
+    let obligation = match ledger.accepted(&request)? {
+        Some(known) => known,
+        None => {
+            let (tx, _) = ledger.propose(&request, tip)?;
+            let signature = wallet.sign(&request, &tx, tip, sign)?;
+            ledger.accept(&request, &signature, tip)?
+        }
+    };
+    let receipt = receipt(obligation);
+    wallet.receive(&receipt)?;
+    Ok(receipt)
+}
+
+/// Moves the exit to a later block. Returns the transaction to broadcast.
+pub fn renew(
+    wallet: &mut Wallet,
+    ledger: &mut Ledger,
+    expiry_height: u32,
+    tip: u32,
+) -> Result<Transaction, Error> {
+    let renewal = wallet.authorize_renewal(expiry_height)?;
+    let (tx, _) = ledger.propose_renewal(&renewal, tip)?;
+    let signature = wallet.sign_renewal(&renewal, &tx, tip, sign)?;
+    ledger.accept_renewal(&renewal, &signature, tip)
 }
 
 /// A folder for one run's state files, deleted when dropped.
@@ -102,25 +187,19 @@ impl Drop for TempDir {
     }
 }
 
-/// The example channel as a real wallet and operator make it: keys, scripts, S1 to S4 and their
-/// receipts. The same on every run, so a change to the protocol shows up as a change to the file.
+/// The example channel: keys, scripts, S1 to S4 and their receipts. The same on every run, so a
+/// change to the protocol shows up as a change to the file.
 pub fn json() -> Result<Value, Error> {
     let dir = TempDir::new()?;
-    let (mut wallet, mut operator) = boarded(&dir, example_agreement())?;
+    let (mut wallet, mut ledger) = boarded(&dir, example_agreement())?;
     let channel = wallet.channel().clone();
     let (funding, expiry_height) = (channel.funding()?.clone(), channel.expiry_height()?);
 
     let mut states = vec![];
     let mut change_script = None;
     for (n, (service, sats)) in (1..).zip(PAYMENTS) {
-        let receipt = crate::pay(
-            &mut wallet,
-            &mut operator,
-            &format!("payment-{n}"),
-            service,
-            sats,
-            102,
-        )?;
+        let id = format!("payment-{n}");
+        let receipt = pay(&mut wallet, &mut ledger, &id, service, sats, 102)?;
         let state = wallet.state();
         let tx = channel.settlement(&state, expiry_height)?;
         let change = tx.output.last().ok_or(Error::NotCanonical)?;
@@ -143,6 +222,7 @@ pub fn json() -> Result<Value, Error> {
 
     Ok(json!({
         "warning": "Regtest test keys. Anyone can derive them.",
+        "joint_key": "One test key. With an enclave, nobody has all of it.",
         "seeds": SEEDS.map(|seed| String::from_utf8_lossy(seed)),
         "agreement": channel.agreement,
         "funding": {

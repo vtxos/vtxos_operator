@@ -1,6 +1,7 @@
 //! Runs the channel against Bitcoin Core on regtest.
 
 pub mod bench;
+pub mod enclave;
 pub mod node;
 pub mod scenarios;
 

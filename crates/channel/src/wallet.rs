@@ -1,14 +1,16 @@
 //! The user's side. It trusts nothing the operator sends, and can leave with this file alone.
+//!
+//! The wallet's half of the joint key is not in here. Whoever calls [`Wallet::sign`] makes the
+//! signature with it, once the wallet has checked what is being signed.
 
 use std::path::Path;
 
-use bitcoin::secp256k1::Keypair;
-use bitcoin::{ScriptBuf, Transaction};
+use bitcoin::secp256k1::{Keypair, XOnlyPublicKey};
+use bitcoin::{ScriptBuf, TapSighash, Transaction};
 use serde::{Deserialize, Serialize};
 
 use crate::channel::{Agreement, Channel, Report, State};
-use crate::joint::{Half, JointKey};
-use crate::messages::{Proposal, Receipt, Renewal, Request, SignedRenewal, SignedRequest};
+use crate::messages::{Receipt, Renewal, Request};
 use crate::policy::{Expiry, Policy, Scripts};
 use crate::store::Saved;
 use crate::Error;
@@ -21,8 +23,6 @@ pub struct Wallet {
 struct Data {
     /// A. With `channel`, this is all an exit needs.
     user_key: Keypair,
-    /// Needed to pay, not to leave.
-    joint: Option<JointKey>,
     channel: Channel,
     recovery: Recovery,
     accepted: Vec<Accepted>,
@@ -58,26 +58,25 @@ struct Accepted {
 #[derive(Clone, Serialize, Deserialize)]
 struct Pending {
     state: State,
-    signed: SignedRequest,
+    request: Request,
 }
 
 impl Wallet {
     pub fn create(
         path: &Path,
         user_key: Keypair,
-        joint: JointKey,
+        joint_key: XOnlyPublicKey,
         delay: u16,
         agreement: Agreement,
     ) -> Result<Self, Error> {
         let policy = Policy {
-            joint_key: joint.public(),
+            joint_key,
             user_key: user_key.x_only_public_key().0,
             expiry: Expiry::Delay(delay),
         };
         let channel = Channel::new(policy, agreement)?;
         let data = Data {
             user_key,
-            joint: Some(joint),
             recovery: Recovery::of(&channel),
             channel,
             accepted: vec![],
@@ -93,10 +92,7 @@ impl Wallet {
     /// Refuses a file whose keys, scripts, control blocks and H do not belong together.
     pub fn open(path: &Path) -> Result<Self, Error> {
         let data: Saved<Data> = Saved::open(path)?;
-        let policy = &data.channel.policy;
-        let joint = data.joint.as_ref().map_or(policy.joint_key, |j| j.public());
-        let keys = (data.user_key.x_only_public_key().0, joint);
-        if keys != (policy.user_key, policy.joint_key)
+        if data.user_key.x_only_public_key().0 != data.channel.policy.user_key
             || data.recovery != Recovery::of(&data.channel)
         {
             return Err(Error::Storage("the wallet file is inconsistent".into()));
@@ -121,8 +117,8 @@ impl Wallet {
     }
 
     /// The payment this wallet has signed and has no receipt for.
-    pub fn pending(&self) -> Option<&SignedRequest> {
-        self.data.pending.as_ref().map(|p| &p.signed)
+    pub fn pending(&self) -> Option<&Request> {
+        self.data.pending.as_ref().map(|p| &p.request)
     }
 
     pub fn receipts(&self) -> impl Iterator<Item = &Receipt> {
@@ -146,8 +142,7 @@ impl Wallet {
     /// one unacknowledged payment at a time, and none after agreeing to a renewal.
     pub fn request(&self, id: &str, service: &str, sats: u64) -> Result<Request, Error> {
         let accepted = self.receipts().map(|r| &r.obligation.request);
-        let pending = self.pending().map(|p| &p.request);
-        if let Some(known) = accepted.chain(pending).find(|r| r.id == id) {
+        if let Some(known) = accepted.chain(self.pending()).find(|r| r.id == id) {
             return if (known.service.as_str(), known.sats) == (service, sats) {
                 Ok(known.clone())
             } else {
@@ -155,7 +150,7 @@ impl Wallet {
             };
         }
         if let Some(pending) = self.pending() {
-            return Err(Error::PaymentPending(pending.request.id.clone()));
+            return Err(Error::PaymentPending(pending.id.clone()));
         }
         if self.data.renewal.is_some() {
             return Err(Error::Closing);
@@ -170,34 +165,25 @@ impl Wallet {
         })
     }
 
-    /// Checks the operator's transaction against this wallet's own, and signs it. What was signed
-    /// is on disk before it is returned.
-    pub fn sign(
+    /// Checks the operator's transaction against this wallet's own, and has it signed by `half`.
+    /// That it was signed is on disk before the signature is returned.
+    pub fn sign<T, E: From<Error>>(
         &mut self,
         request: &Request,
-        proposal: &Proposal,
+        tx: &Transaction,
         tip: u32,
-    ) -> Result<SignedRequest, Error> {
+        half: impl FnOnce(TapSighash) -> Result<T, E>,
+    ) -> Result<T, E> {
         self.request(&request.id, &request.service, request.sats)?;
         let channel = &self.data.channel;
         let before = self.state();
         let (state, expected) = channel.next(&before, request, tip)?;
-        channel.verify(&proposal.tx, &expected, &before, &state)?;
-        let signed = SignedRequest {
-            request: request.clone(),
-            half: self.answer(&expected, proposal)?,
-        };
-        let pending = Pending {
-            state,
-            signed: signed.clone(),
-        };
-        self.data.update(|data| data.pending = Some(pending))?;
-        Ok(signed)
-    }
-
-    fn answer(&self, tx: &Transaction, proposal: &Proposal) -> Result<Half, Error> {
-        let joint = self.data.joint.as_ref().ok_or(Error::NoJointKey)?;
-        joint.answer(self.data.channel.joint_digest(tx)?, &proposal.commitment)
+        channel.verify(tx, &expected, &before, &state)?;
+        let half = half(channel.joint_digest(&expected)?)?;
+        let request = request.clone();
+        self.data
+            .update(|data| data.pending = Some(Pending { state, request }))?;
+        Ok(half)
     }
 
     /// Checks that a receipt is the operator's, and promises exactly what was signed for.
@@ -207,9 +193,9 @@ impl Wallet {
         if self.receipts().any(|known| known == receipt) {
             return Ok(());
         }
-        let Pending { state, signed } = self.data.pending.clone().ok_or(Error::BadReceipt)?;
+        let Pending { state, request } = self.data.pending.clone().ok_or(Error::BadReceipt)?;
         let tx = channel.settlement(&state, channel.expiry_height()?)?;
-        if receipt.obligation != channel.obligation(&signed.request, &state, &tx)? {
+        if receipt.obligation != channel.obligation(&request, &state, &tx)? {
             return Err(Error::BadReceipt);
         }
         let receipt = receipt.clone();
@@ -222,7 +208,7 @@ impl Wallet {
     /// The user agrees to a later exit block. Payments never come here.
     pub fn authorize_renewal(&self, expiry_height: u32) -> Result<Renewal, Error> {
         if let Some(pending) = self.pending() {
-            return Err(Error::PaymentPending(pending.request.id.clone()));
+            return Err(Error::PaymentPending(pending.id.clone()));
         }
         if (self.data.renewal).is_some_and(|agreed| agreed != expiry_height) {
             return Err(Error::Closing);
@@ -234,24 +220,22 @@ impl Wallet {
         })
     }
 
-    /// Signs a renewal. From here on this wallet pays nothing more from the old output.
-    pub fn sign_renewal(
+    /// Has a renewal signed. From here on this wallet pays nothing more from the old output.
+    pub fn sign_renewal<T, E: From<Error>>(
         &mut self,
         renewal: &Renewal,
-        proposal: &Proposal,
+        tx: &Transaction,
         tip: u32,
-    ) -> Result<SignedRenewal, Error> {
+        half: impl FnOnce(TapSighash) -> Result<T, E>,
+    ) -> Result<T, E> {
         self.authorize_renewal(renewal.expiry_height)?;
         let (channel, state) = (&self.data.channel, self.state());
         let expected = channel.renewed(&state, renewal, tip)?;
-        channel.verify(&proposal.tx, &expected, &state, &state)?;
-        let half = self.answer(&expected, proposal)?;
+        channel.verify(tx, &expected, &state, &state)?;
+        let half = half(channel.joint_digest(&expected)?)?;
         self.data
             .update(|data| data.renewal = Some(renewal.expiry_height))?;
-        Ok(SignedRenewal {
-            renewal: renewal.clone(),
-            half,
-        })
+        Ok(half)
     }
 
     /// Leaves alone. Valid from [`Channel::exit_height`] on, whatever the operator does, and the

@@ -3,11 +3,11 @@
 use bitcoin::consensus::{serde as consensus, Encodable};
 use bitcoin::hashes::{sha256, Hash, HashEngine};
 use bitcoin::secp256k1::schnorr::Signature;
-use bitcoin::secp256k1::{Keypair, Message, XOnlyPublicKey, SECP256K1};
+use bitcoin::secp256k1::{Keypair, Message, PublicKey, SecretKey, XOnlyPublicKey, SECP256K1};
 use bitcoin::{OutPoint, TapSighash, Transaction, Txid};
 use serde::{Deserialize, Serialize};
 
-use crate::joint::{Commitment, Half};
+use crate::channel::{Channel, Report, State};
 use crate::Error;
 
 /// Step 1, wallet → operator: add this much to what this service gets.
@@ -21,6 +21,13 @@ pub struct Request {
     pub id: String,
     pub service: String,
     pub sats: u64,
+}
+
+/// A signer's public nonces for one FROST signature.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Commitment {
+    pub hiding: PublicKey,
+    pub binding: PublicKey,
 }
 
 /// Step 2, operator → wallet: the settlement to sign. The wallet trusts nothing in it.
@@ -40,11 +47,12 @@ pub enum Answer {
 }
 
 /// Step 3, wallet → operator: the wallet's half of the signature, and nothing else of the
-/// transaction. The operator builds its own copy.
+/// transaction. The operator builds its own copy. Useless without the operator's half.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SignedRequest {
-    pub request: Request,
-    pub half: Half,
+pub struct Half {
+    pub commitment: Commitment,
+    /// A scalar, which has the same range and the same hex as a secret key.
+    pub share: SecretKey,
 }
 
 /// Step 4, operator → wallet: a signed promise to settle at least this much.
@@ -116,8 +124,32 @@ pub struct Renewal {
     pub expiry_height: u32,
 }
 
+/// Wallet → operator: a channel for this key, which the user can leave alone after this many
+/// blocks. The operator knows the joint key from the runtime.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SignedRenewal {
-    pub renewal: Renewal,
-    pub half: Half,
+pub struct Open {
+    pub user_key: XOnlyPublicKey,
+    pub delay: u16,
+}
+
+/// Operator → wallet: the answer to everything that is not a payment.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Status {
+    pub channel: Channel,
+    /// The last accepted state.
+    pub state: State,
+    /// The transaction that is ending the channel. Its ID only: the signature stays with the
+    /// operator.
+    pub closing: Option<Txid>,
+    pub reports: Vec<Report>,
+}
+
+/// Settlement guest → operator guest: what a request still needs.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Proposed {
+    /// Nothing. It was accepted before.
+    Accepted(Receipt),
+    /// A joint signature on this settlement, by this digest.
+    Sign(Transaction, TapSighash),
 }

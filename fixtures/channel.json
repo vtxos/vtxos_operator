@@ -23,14 +23,14 @@
       "expiry": {
         "delay": 29
       },
-      "joint_key": "c1861a69f58b2615adbc905cd2d4009aa91893b3ac05c477827dcb6bed291cbe",
+      "joint_key": "09b7a25d96f885bf525ac6d6b2f46408c2200d85a83d53110201d9602644bcd9",
       "user_key": "3d00f38c92474daa8cc682d37577c9fbf3c7829140bc2e776be333d620b6099b"
     },
     "scripts": {
       "joint_control_block": "c150929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0f9e9d7621f7d0ece52cece146064a8afb479b1319377ad200c17f752dcdd1ebc",
-      "joint_leaf": "20c1861a69f58b2615adbc905cd2d4009aa91893b3ac05c477827dcb6bed291cbeac",
-      "script_pubkey": "5120b5afed14cd8731bc02a1b469875a503e46be66ce6d78e1c15feed4edebb292d1",
-      "unilateral_control_block": "c150929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0949fa2a0869a0a7bea551befe4f405118b6bdfd5368f5e9d0c6f2913c6213c0b",
+      "joint_leaf": "2009b7a25d96f885bf525ac6d6b2f46408c2200d85a83d53110201d9602644bcd9ac",
+      "script_pubkey": "5120177edd72e59bc9c1cf84fdb91b5faaf3d40151e22f0d0f67cf75688189701645",
+      "unilateral_control_block": "c150929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0b10304882f27635a168b417b35d5228f0236e6d9f80cebe75bf7d48755e3aba9",
       "unilateral_leaf": "011db275203d00f38c92474daa8cc682d37577c9fbf3c7829140bc2e776be333d620b6099bac"
     }
   },
@@ -39,14 +39,14 @@
       "expiry": {
         "height": 130
       },
-      "joint_key": "c1861a69f58b2615adbc905cd2d4009aa91893b3ac05c477827dcb6bed291cbe",
+      "joint_key": "09b7a25d96f885bf525ac6d6b2f46408c2200d85a83d53110201d9602644bcd9",
       "user_key": "3d00f38c92474daa8cc682d37577c9fbf3c7829140bc2e776be333d620b6099b"
     },
     "scripts": {
-      "joint_control_block": "c050929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac09d60610ed483848f1173546835d9c617dc6e803dbdb5547c8c59d5f8e6bf5a37",
-      "joint_leaf": "20c1861a69f58b2615adbc905cd2d4009aa91893b3ac05c477827dcb6bed291cbeac",
-      "script_pubkey": "51200f633f433e0b1f177ea89a81392f633b6ec0e0d76707981abbeb815a0cb7fd9e",
-      "unilateral_control_block": "c050929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0949fa2a0869a0a7bea551befe4f405118b6bdfd5368f5e9d0c6f2913c6213c0b",
+      "joint_control_block": "c150929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac09d60610ed483848f1173546835d9c617dc6e803dbdb5547c8c59d5f8e6bf5a37",
+      "joint_leaf": "2009b7a25d96f885bf525ac6d6b2f46408c2200d85a83d53110201d9602644bcd9ac",
+      "script_pubkey": "5120a20863c0bf09e19ddc1304d4791a19f2b8c2e1a47d6483a080898664231095cc",
+      "unilateral_control_block": "c150929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0b10304882f27635a168b417b35d5228f0236e6d9f80cebe75bf7d48755e3aba9",
       "unilateral_leaf": "028200b175203d00f38c92474daa8cc682d37577c9fbf3c7829140bc2e776be333d620b6099bac"
     }
   },
@@ -54,12 +54,13 @@
     "delay": 29,
     "deposit": {
       "height": 102,
-      "outpoint": "0db284cb0bb4479ff5dc20d77c6f08ff9185f71c507487d04a9309eade079ad9:0",
+      "outpoint": "f8bcd4b21364205bbb6a0fdd38d60e07fa1cfb2e2c36aa44d2ebe0f4bf291776:0",
       "value_sats": 100000
     },
     "expiry_height": 130,
     "first_exit_block": 131
   },
+  "joint_key": "One test key. With an enclave, nobody has all of it.",
   "seeds": [
     "vtxos regtest test wallet seed 1",
     "vtxos regtest test operator seed"
@@ -74,23 +75,23 @@
         "obligation": {
           "cumulative_sats": 20000,
           "request": {
-            "channel": "0db284cb0bb4479ff5dc20d77c6f08ff9185f71c507487d04a9309eade079ad9:0",
+            "channel": "f8bcd4b21364205bbb6a0fdd38d60e07fa1cfb2e2c36aa44d2ebe0f4bf291776:0",
             "id": "payment-1",
             "registry_version": 1,
             "sats": 20000,
             "sequence": 1,
             "service": "A"
           },
-          "settlement_digest": "371cf2f18401d804e2a3f1e1357c5b608bfb31846ddeed0c254fac5fecefdfc3",
-          "settlement_txid": "995081e9db6c4c311aba0dabb38048e11a0784bcc625b18b9fb7d2757a10e118"
+          "settlement_digest": "a9747dc041850b7a04b46bb62ee090a6af697d2aa2d617099f87847066d0f343",
+          "settlement_txid": "bae64d801228cdd210d5b80cba5cb0e78638edfe864823ea72052022ccb4e379"
         },
-        "signature": "35fe259627287d8a006ea3d9d316afaab4449577a19804dedcf09842ecf9b07ff4fdce82238db8577a7c9eeae912b19319a9de67a58920477ce9d4a40a6e48ca"
+        "signature": "3cfe0943fb9bd56319bf27e64916a19f6ba9fdaae3fbdbb21f9f464841657680a8dbf199c32eb6d98504888517cb2052fb31261f01dd2c96822135af28eecdb2"
       },
       "service_sats": {
         "A": 20000
       },
       "signed_vsize": 180,
-      "unsigned_tx": "0200000001d99a07deea09934ad08774501cf78591ff086f7cd720dcf59f47b40bcb84b20d0000000000fdffffff02204e0000000000002251202d10e802d16a38e438a3acd84205369a779c184493ad11db6daaa65b7d36bd2c98340100000000002251200f633f433e0b1f177ea89a81392f633b6ec0e0d76707981abbeb815a0cb7fd9e00000000"
+      "unsigned_tx": "0200000001761729bff4e0ebd244aa362c2efb1cfa070ed638dd0f6abb5b206413b2d4bcf80000000000fdffffff02204e0000000000002251202d10e802d16a38e438a3acd84205369a779c184493ad11db6daaa65b7d36bd2c9834010000000000225120a20863c0bf09e19ddc1304d4791a19f2b8c2e1a47d6483a080898664231095cc00000000"
     },
     {
       "change_sats": 69000,
@@ -101,24 +102,24 @@
         "obligation": {
           "cumulative_sats": 10000,
           "request": {
-            "channel": "0db284cb0bb4479ff5dc20d77c6f08ff9185f71c507487d04a9309eade079ad9:0",
+            "channel": "f8bcd4b21364205bbb6a0fdd38d60e07fa1cfb2e2c36aa44d2ebe0f4bf291776:0",
             "id": "payment-2",
             "registry_version": 1,
             "sats": 10000,
             "sequence": 2,
             "service": "B"
           },
-          "settlement_digest": "f5897e8637f9a2c598aaf1cb2b6c67861cd4977ab0e83ed4d0fd8ad6329b9077",
-          "settlement_txid": "e3001c02844b8fb00494a70edba70b86a50e596add085b5fa833982885887d4d"
+          "settlement_digest": "9762c9c684de4914c764bd2cbaaa31f397e5e644ba181113b3ad9d6e1fc921f3",
+          "settlement_txid": "6fe2d0ef10bb663a21d1829868acfe6fb28c129981187e68305decc71b3c7c91"
         },
-        "signature": "129c424fbc68522cb958bd7358158290a9fc3a8ecadb4930aef4810e87743db5447e723f0375c23a2c3aa37156e49894f6436f4cfb02a4f82544c10cebfcc24c"
+        "signature": "8ea8a4c4f5648a6648877dbe1627dc84285d442be430b483f47d7b442e70734c0b17a257ce40b87a50dd9d8fcc37be75eca6b52b70ab0052c8d0d27040f207dd"
       },
       "service_sats": {
         "A": 20000,
         "B": 10000
       },
       "signed_vsize": 223,
-      "unsigned_tx": "0200000001d99a07deea09934ad08774501cf78591ff086f7cd720dcf59f47b40bcb84b20d0000000000fdffffff03204e0000000000002251202d10e802d16a38e438a3acd84205369a779c184493ad11db6daaa65b7d36bd2c102700000000000022512042f06f5c8846f5a894c048a7033c4eb94cc5885dae0b4e8bcefc499376dd3c73880d0100000000002251200f633f433e0b1f177ea89a81392f633b6ec0e0d76707981abbeb815a0cb7fd9e00000000"
+      "unsigned_tx": "0200000001761729bff4e0ebd244aa362c2efb1cfa070ed638dd0f6abb5b206413b2d4bcf80000000000fdffffff03204e0000000000002251202d10e802d16a38e438a3acd84205369a779c184493ad11db6daaa65b7d36bd2c102700000000000022512042f06f5c8846f5a894c048a7033c4eb94cc5885dae0b4e8bcefc499376dd3c73880d010000000000225120a20863c0bf09e19ddc1304d4791a19f2b8c2e1a47d6483a080898664231095cc00000000"
     },
     {
       "change_sats": 59000,
@@ -129,17 +130,17 @@
         "obligation": {
           "cumulative_sats": 10000,
           "request": {
-            "channel": "0db284cb0bb4479ff5dc20d77c6f08ff9185f71c507487d04a9309eade079ad9:0",
+            "channel": "f8bcd4b21364205bbb6a0fdd38d60e07fa1cfb2e2c36aa44d2ebe0f4bf291776:0",
             "id": "payment-3",
             "registry_version": 1,
             "sats": 10000,
             "sequence": 3,
             "service": "C"
           },
-          "settlement_digest": "2764d821df49c7b387d5f3aa2011d6fa571683a12b092425d277765739199a8b",
-          "settlement_txid": "7db4ba62db5cc8e93865fe808a3081e8470242b6dcdb492702420c7c564f0f40"
+          "settlement_digest": "ddff20a910b706f5ac6a4fe9d8f6e8096c1cc8e6d0e64a0736a0fd501855ec0b",
+          "settlement_txid": "da2169286e910daf7d424f0c29e38ad99a9b911f226b3b38bdae5f401b658c77"
         },
-        "signature": "3c23c7ded028fdcf3264dd83220ab9422e212e0b0eeeca8662d5b7137e6a80b442916a9f0402cff7ae557fcb3a95c5f133eb3bbb478e83f3c9ed910cd70b9bb8"
+        "signature": "57fa44c26c429f86e20317310ae851a5431154c6e86d64fd2cda060b84397e2b67ebe0eff6eb141b9eb2ab37449dd083183c04ac97f9685743a0f6ae2ef0fa61"
       },
       "service_sats": {
         "A": 20000,
@@ -147,7 +148,7 @@
         "C": 10000
       },
       "signed_vsize": 266,
-      "unsigned_tx": "0200000001d99a07deea09934ad08774501cf78591ff086f7cd720dcf59f47b40bcb84b20d0000000000fdffffff04204e0000000000002251202d10e802d16a38e438a3acd84205369a779c184493ad11db6daaa65b7d36bd2c102700000000000022512042f06f5c8846f5a894c048a7033c4eb94cc5885dae0b4e8bcefc499376dd3c7310270000000000002251206c3a76fff4277b749e68475f96596082fb81d6bf42f7bc78e4825cc08551afad78e60000000000002251200f633f433e0b1f177ea89a81392f633b6ec0e0d76707981abbeb815a0cb7fd9e00000000"
+      "unsigned_tx": "0200000001761729bff4e0ebd244aa362c2efb1cfa070ed638dd0f6abb5b206413b2d4bcf80000000000fdffffff04204e0000000000002251202d10e802d16a38e438a3acd84205369a779c184493ad11db6daaa65b7d36bd2c102700000000000022512042f06f5c8846f5a894c048a7033c4eb94cc5885dae0b4e8bcefc499376dd3c7310270000000000002251206c3a76fff4277b749e68475f96596082fb81d6bf42f7bc78e4825cc08551afad78e6000000000000225120a20863c0bf09e19ddc1304d4791a19f2b8c2e1a47d6483a080898664231095cc00000000"
     },
     {
       "change_sats": 54000,
@@ -158,17 +159,17 @@
         "obligation": {
           "cumulative_sats": 25000,
           "request": {
-            "channel": "0db284cb0bb4479ff5dc20d77c6f08ff9185f71c507487d04a9309eade079ad9:0",
+            "channel": "f8bcd4b21364205bbb6a0fdd38d60e07fa1cfb2e2c36aa44d2ebe0f4bf291776:0",
             "id": "payment-4",
             "registry_version": 1,
             "sats": 5000,
             "sequence": 4,
             "service": "A"
           },
-          "settlement_digest": "ae0a32517e5c76b297e365cf46de59676419ff3f514f2cafb69a5a04d4b07d83",
-          "settlement_txid": "14f31361a5a5b77a9e4fd5cf419776fb60422c59dbf933f18e877dbe8e4df411"
+          "settlement_digest": "70afdaa9e1cda35a2e0d04d51a4c550384503e60227e19db363ccee6ab279a39",
+          "settlement_txid": "71db603496981f7e1c5d9e7b3856cb1931ca166d8015981a03010842ed2f1ba6"
         },
-        "signature": "fef7794d1942f3a83492308b4ad27506976488f3d27c49d1d6927fcfd19c4a94faf14ff2c53b456296e412b2e38b80e5c6b035fc7aca3f8e8f9c462b2c571ea4"
+        "signature": "a6903c661bad040a4191c794ff4d57172534fad2e3e1b45e8c6dba8cedcb256b523fb4e45476f1016c2e849ac88d2791a9fb3fb76499e09d82d9756e71ce1ee8"
       },
       "service_sats": {
         "A": 25000,
@@ -176,7 +177,7 @@
         "C": 10000
       },
       "signed_vsize": 266,
-      "unsigned_tx": "0200000001d99a07deea09934ad08774501cf78591ff086f7cd720dcf59f47b40bcb84b20d0000000000fdffffff04a8610000000000002251202d10e802d16a38e438a3acd84205369a779c184493ad11db6daaa65b7d36bd2c102700000000000022512042f06f5c8846f5a894c048a7033c4eb94cc5885dae0b4e8bcefc499376dd3c7310270000000000002251206c3a76fff4277b749e68475f96596082fb81d6bf42f7bc78e4825cc08551afadf0d20000000000002251200f633f433e0b1f177ea89a81392f633b6ec0e0d76707981abbeb815a0cb7fd9e00000000"
+      "unsigned_tx": "0200000001761729bff4e0ebd244aa362c2efb1cfa070ed638dd0f6abb5b206413b2d4bcf80000000000fdffffff04a8610000000000002251202d10e802d16a38e438a3acd84205369a779c184493ad11db6daaa65b7d36bd2c102700000000000022512042f06f5c8846f5a894c048a7033c4eb94cc5885dae0b4e8bcefc499376dd3c7310270000000000002251206c3a76fff4277b749e68475f96596082fb81d6bf42f7bc78e4825cc08551afadf0d2000000000000225120a20863c0bf09e19ddc1304d4791a19f2b8c2e1a47d6483a080898664231095cc00000000"
     }
   ],
   "warning": "Regtest test keys. Anyone can derive them."

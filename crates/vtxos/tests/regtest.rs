@@ -83,8 +83,8 @@ fn late_deposit() {
 fn every_state_is_valid_alone_and_as_large_as_predicted() {
     let mut world = World::paid().unwrap();
     let channel = world.wallet.channel().clone();
-    for sequence in 1..=4 {
-        let settlement = world.operator.close(Some(sequence)).unwrap();
+    for state in &mut world.older {
+        let settlement = state.close().unwrap();
         let input = &settlement.input[0];
         assert_eq!(input.previous_output, channel.funding().unwrap().outpoint);
         // A 65-byte signature would name another sighash mode.
@@ -107,7 +107,7 @@ fn an_exit_cannot_claim_an_earlier_block() {
     world.node.mine_to(H - 1).unwrap();
     refused(&world, &early, "Locktime requirement not satisfied");
 
-    world.settle(None).unwrap();
+    world.settle().unwrap();
     let change = world.wallet.channel().clone();
     let from_change = world.wallet.refund(home(&world.wallet), 500).unwrap();
     assert_eq!(from_change.lock_time, LockTime::from_consensus(H));
@@ -154,10 +154,10 @@ fn neither_side_can_use_the_joint_leaf_alone() {
 #[test]
 fn two_settlements_in_a_row_leave_the_exit_where_it_was() {
     let mut world = World::paid().unwrap();
-    world.settle(None).unwrap();
+    world.settle().unwrap();
     world.node.mine(10).unwrap();
     world.pay("more", "B", 4_000).unwrap();
-    let (_, report) = world.settle(None).unwrap();
+    let (_, report) = world.settle().unwrap();
     assert_eq!(report.height, 114);
     let (exit_height, sats, _) = world.leave().unwrap();
     // 54,000, less 4,000, a second settlement fee and the exit's own fee.
@@ -173,7 +173,7 @@ fn the_last_payment_before_the_expiry_limit_still_settles_in_time() {
     let late = world.pay("late", "A", 1_000).unwrap_err();
     let limit = Error::TooCloseToExpiry { blocks_left: 5 };
     assert_eq!(late.downcast_ref::<Error>(), Some(&limit));
-    let (_, report) = world.settle(None).unwrap();
+    let (_, report) = world.settle().unwrap();
     assert!(report.height <= H && report.shortfall.is_empty());
 }
 
@@ -186,7 +186,7 @@ fn a_fee_that_became_too_low_cannot_be_raised_but_can_be_helped() {
         world.pay(&format!("p{n}"), service, sats).unwrap();
     }
     let channel = world.wallet.channel().clone();
-    let settlement = world.operator.close(None).unwrap();
+    let settlement = world.ledger.close().unwrap();
     let refusal = world.node.check(&settlement).unwrap();
     assert_eq!(refusal, Err("min relay fee not met".into()));
 

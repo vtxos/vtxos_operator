@@ -2,13 +2,11 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write;
-use std::fs;
 
 use bitcoin::secp256k1::SECP256K1;
 use bitcoin::{ScriptBuf, Transaction};
-use channel::fixture::{self, TempDir, DELAY, DEPOSIT_SATS, FEE_SATS, PAYMENTS, SEEDS};
-use channel::{Agreement, Operator, Receipt, Report, Spend, Wallet};
-use serde_json::Value;
+use channel::fixture::{self, TempDir, DELAY, DEPOSIT_SATS, FEE_SATS, PAYMENTS};
+use channel::{Agreement, Ledger, Receipt, Report, Spend, Wallet};
 
 use crate::node::Node;
 use crate::Result;
@@ -18,11 +16,14 @@ pub const REFUND_FEE_SATS: u64 = 500;
 /// H, when the deposit confirms in block 102.
 const H: u32 = 130;
 
-/// One user, one operator and one node.
+/// One user, the operator's ledger for them, and one node. There is no enclave here: these runs
+/// are about the chain, and about what either side makes of it.
 pub struct World {
     pub node: Node,
     pub wallet: Wallet,
-    pub operator: Operator,
+    pub ledger: Ledger,
+    /// The ledger after each payment. The settlement guest keeps only the last one.
+    pub older: Vec<Ledger>,
     dir: TempDir,
 }
 
@@ -110,24 +111,26 @@ impl World {
         // The first coinbase becomes spendable in block 102.
         node.mine(101)?;
         let dir = TempDir::new()?;
-        let (mut wallet, mut operator) = channel::open(&dir, SEEDS, DELAY, agreement)?;
+        let (mut wallet, mut ledger) = fixture::open(&dir, DELAY, agreement)?;
         node.mine(late)?;
         let script = wallet.channel().policy.script_pubkey();
         let (deposit, height) = node.deposit(&script, DEPOSIT_SATS)?;
-        wallet.fund(&deposit, height)?;
-        operator.fund(&deposit, height)?;
+        fixture::fund(&mut wallet, &mut ledger, &deposit, height)?;
         Ok(Self {
             node,
             wallet,
-            operator,
+            ledger,
+            older: vec![],
             dir,
         })
     }
 
     pub fn pay(&mut self, id: &str, service: &str, sats: u64) -> Result<Receipt> {
         let tip = self.node.height()?;
-        let (wallet, operator) = (&mut self.wallet, &mut self.operator);
-        Ok(channel::pay(wallet, operator, id, service, sats, tip)?)
+        let (wallet, ledger) = (&mut self.wallet, &mut self.ledger);
+        let receipt = fixture::pay(wallet, ledger, id, service, sats, tip)?;
+        self.older.push(self.ledger.clone());
+        Ok(receipt)
     }
 
     /// S1 to S4.
@@ -141,44 +144,40 @@ impl World {
 
     /// Tells both sides what confirmed. Each works out on its own what it means.
     pub fn reconcile(&mut self, spend: &Transaction, height: u32) -> Result<Report> {
-        let report = self.operator.confirm(spend, height)?;
+        let report = self.ledger.confirm(spend, height)?;
         expect(
             self.wallet.confirm(spend, height)? == report,
             "both sides agree on what confirmed",
         )?;
         expect(
-            self.wallet.channel() == self.operator.channel(),
+            self.wallet.channel() == self.ledger.channel(),
             "both sides carry on with the same channel",
         )?;
         Ok(report)
     }
 
-    /// The operator settles, by default the latest state.
-    pub fn settle(&mut self, sequence: Option<u64>) -> Result<(Transaction, Report)> {
-        let settlement = self.operator.close(sequence)?;
-        let height = self.node.confirm(&settlement)?;
-        let report = self.reconcile(&settlement, height)?;
+    /// The operator settles the latest state.
+    pub fn settle(&mut self) -> Result<(Transaction, Report)> {
+        let settlement = self.ledger.close()?;
+        let report = self.confirm(&settlement)?;
         Ok((settlement, report))
     }
 
-    /// The user leaves alone: no operator, and a wallet restarted from a file that has lost its
-    /// joint key. Shows that the block before the first eligible one refuses the exit, and that
-    /// the first eligible one takes it.
+    /// Mines a spend of the channel, and tells both sides.
+    fn confirm(&mut self, spend: &Transaction) -> Result<Report> {
+        let height = self.node.confirm(spend)?;
+        self.reconcile(spend, height)
+    }
+
+    /// The user leaves alone: there is no operator, and the wallet starts again from its file.
+    /// Shows that the block before the first eligible one refuses the exit, and that the first
+    /// eligible one takes it.
     pub fn leave(self) -> Result<(u32, u64, Report)> {
         let Self {
-            node,
-            wallet,
-            operator,
-            dir,
+            node, wallet, dir, ..
         } = self;
-        drop((wallet, operator));
-        fs::remove_file(dir.join("operator.json"))?;
-        let path = dir.join("wallet.json");
-        let mut file: Value = serde_json::from_slice(&fs::read(&path)?)?;
-        file["joint"] = Value::Null;
-        fs::write(&path, file.to_string())?;
-
-        let mut wallet = Wallet::open(&path)?;
+        drop(wallet);
+        let mut wallet = Wallet::open(&dir.join("wallet.json"))?;
         let exit_height = wallet.channel().exit_height()?;
         let refund = wallet.refund(home(&wallet), REFUND_FEE_SATS)?;
         node.mine_to(exit_height - 2)?;
@@ -231,7 +230,7 @@ impl World {
 fn normal_close() -> Result<Outcome> {
     let mut world = World::paid()?;
     let boarding = world.wallet.channel().clone();
-    let (settlement, report) = world.settle(None)?;
+    let (settlement, report) = world.settle()?;
     let confirmed = world.node.spender(boarding.funding()?.outpoint)?;
     let (on_chain, _) = confirmed.ok_or("nothing spent the deposit")?;
     expect(on_chain == settlement, "S4 is what confirmed")?;
@@ -255,7 +254,7 @@ fn normal_close() -> Result<Outcome> {
         "the rest is change",
     )?;
     expect(
-        world.node.measure(&on_chain, report.height)?.1 == FEE_SATS,
+        world.node.measure(report.txid, report.height)?.1 == FEE_SATS,
         "the fee is the agreed one",
     )?;
     expect(
@@ -275,14 +274,15 @@ fn operator_disappears() -> Result<Outcome> {
 fn late_close() -> Result<Outcome> {
     let mut world = World::paid()?;
     world.node.mine_to(H - 1)?;
-    let (_, report) = world.settle(None)?;
+    let (_, report) = world.settle()?;
     world.leave_after(&report)
 }
 
 /// The operator settles S1 although S4 was accepted. Bitcoin does not mind.
 fn stale_close() -> Result<Outcome> {
     let mut world = World::paid()?;
-    let (_, report) = world.settle(Some(1))?;
+    let s1 = world.older[0].close()?;
+    let report = world.confirm(&s1)?;
     expect(report.latest == 4, "the report names the newer state")?;
     world.leave_after(&report)
 }
@@ -291,7 +291,7 @@ fn stale_close() -> Result<Outcome> {
 fn both_valid() -> Result<(World, Transaction, Transaction)> {
     let mut world = World::paid()?;
     world.node.mine_to(H)?;
-    let settlement = world.operator.close(None)?;
+    let settlement = world.ledger.close()?;
     let refund = world.wallet.refund(home(&world.wallet), REFUND_FEE_SATS)?;
     for tx in [&settlement, &refund] {
         expect(
@@ -352,10 +352,8 @@ fn settlement_first() -> Result<Outcome> {
 fn renewal() -> Result<Outcome> {
     let mut world = World::paid()?;
     let tip = world.node.height()?;
-    let (wallet, operator) = (&mut world.wallet, &mut world.operator);
-    let settlement = channel::renew(wallet, operator, 160, tip)?;
-    let height = world.node.confirm(&settlement)?;
-    let report = world.reconcile(&settlement, height)?;
+    let settlement = fixture::renew(&mut world.wallet, &mut world.ledger, 160, tip)?;
+    let report = world.confirm(&settlement)?;
     world.node.mine_to(H)?;
     let exit = world.wallet.refund(home(&world.wallet), REFUND_FEE_SATS)?;
     let refused = world.node.check(&exit)? == Err("non-final".into());

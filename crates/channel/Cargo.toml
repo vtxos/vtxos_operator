@@ -7,7 +7,5 @@ publish.workspace = true
 
 [dependencies]
 bitcoin.workspace = true
-rand_core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-threshold.workspace = true

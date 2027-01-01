@@ -1,10 +1,12 @@
 //! One Bitcoin Core regtest node in a Docker container, driven through `docker exec`.
 
+use std::net::TcpListener;
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Mutex;
 
 use bitcoin::consensus::encode::{deserialize_hex, serialize_hex};
-use bitcoin::{Address, Amount, Denomination, Network, OutPoint, Script, Transaction};
+use bitcoin::{Address, Amount, Denomination, Network, OutPoint, Script, Transaction, Txid};
 use serde_json::{json, Value};
 
 use crate::Result;
@@ -13,7 +15,33 @@ use crate::Result;
 pub const IMAGE: &str =
     "btcpayserver/bitcoin@sha256:a753d6fe3d8051ff03015ec77f068d9698b85b9abe8864a783ed22a572c9dcce";
 
-/// A node with a wallet of its own. It has no network, and its chain lives in memory.
+/// The one address, besides public ones, that a runtime built for tests can let its guests reach.
+/// Docker gives it to this machine, as the gateway of a network of that name.
+pub const HOST: &str = "192.168.127.254";
+const NETWORK: &str = "vtxos-enclave";
+
+/// Where `vtxos up` writes the URL of its node, for an enclave.
+pub const URL: &str = "data/node.url";
+
+/// Who an enclave is to such a node: the user `vtxos` with the password `regtest`.
+pub const LOGIN: &str = "vtxos:regtest";
+const LOGIN_HASH: &str = "-rpcauth=vtxos:0123456789abcdef0123456789abcdef$5b2161e66d9267c894270899a1790600c8644292a4ab3a9e089005919985fd38";
+
+/// An address at which guests can reach a node on this machine.
+pub fn reachable_address() -> Result<String> {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _guard = ONE_AT_A_TIME.lock();
+    // Refused if the network is there already. Any other reason shows in the next line.
+    let subnet = ["--subnet", "192.168.127.0/24", "--gateway", HOST];
+    let options = [&["network", "create", "--label", "vtxos-poc"], &subnet[..]].concat();
+    let made = docker(&[&options[..], &[NETWORK]].concat());
+    let free = TcpListener::bind((HOST, 0))
+        .map_err(|error| format!("this machine does not have {HOST}: {error}, {made:?}"))?;
+    Ok(free.local_addr()?.to_string())
+}
+
+/// A node with a wallet of its own. Its chain lives in memory, and it has no network, unless it is
+/// told to answer RPC at a [`reachable_address`].
 pub struct Node {
     name: String,
     throwaway: bool,
@@ -30,15 +58,21 @@ impl Drop for Node {
 impl Node {
     /// For one run. It stops with this value, or after 15 minutes if the run is killed.
     pub fn throwaway(options: &[&str]) -> Result<Self> {
+        Self::throwaway_at(None, options)
+    }
+
+    /// The same, answering RPC at `address`.
+    pub fn throwaway_at(address: Option<&str>, options: &[&str]) -> Result<Self> {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let (process, n) = (std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
         let name = format!("vtxos-run-{process}-{n}");
-        Self::start(name, true, &["timeout", "900", "bitcoind"], options)
+        let program = ["timeout", "900", "bitcoind"];
+        Self::start(name, true, address, &program, options)
     }
 
     /// For the command line. It runs until [`Node::stop`].
-    pub fn lasting(name: &str) -> Result<Self> {
-        Self::start(name.into(), false, &["bitcoind"], &[])
+    pub fn lasting(name: &str, address: &str) -> Result<Self> {
+        Self::start(name.into(), false, Some(address), &["bitcoind"], &[])
     }
 
     /// The node an earlier command started.
@@ -54,13 +88,31 @@ impl Node {
     }
 
     pub fn stop(self) -> Result<()> {
-        docker(&["kill", &self.name]).map(drop)
+        docker(&["rm", "--force", &self.name])?;
+        // Refused while another folder's node is on it.
+        let _ = docker(&["network", "rm", NETWORK]);
+        Ok(())
     }
 
-    fn start(name: String, throwaway: bool, program: &[&str], options: &[&str]) -> Result<Self> {
+    fn start(
+        name: String,
+        throwaway: bool,
+        address: Option<&str>,
+        program: &[&str],
+        options: &[&str],
+    ) -> Result<Self> {
+        let published = address.map(|address| format!("{address}:18443"));
+        let (network, answers) = match &published {
+            None => (&["--network", "none"][..], &[][..]),
+            Some(published) => (
+                &["--network", NETWORK, "--publish", published][..],
+                &["-rpcbind=0.0.0.0", "-rpcallowip=0.0.0.0/0", LOGIN_HASH][..],
+            ),
+        };
         let container = [
             &["run", "--detach", "--rm", "--name", &name][..],
-            &["--label", "vtxos-poc", "--network", "none"],
+            &["--label", "vtxos-poc"],
+            network,
             &["--cpus", "1", "--memory", "512m", "--tmpfs", "/data"],
             &["--entrypoint", program[0], IMAGE],
             &program[1..],
@@ -68,6 +120,7 @@ impl Node {
         let bitcoind = [
             &["-regtest", "-datadir=/data", "-listen=0", "-dbcache=16"][..],
             &["-fallbackfee=0.0001", "-txospenderindex=1"],
+            answers,
             options,
         ];
         docker(&[container.concat(), bitcoind.concat()].concat())?;
@@ -166,6 +219,11 @@ impl Node {
         Ok(height)
     }
 
+    /// Whether the mempool holds this transaction.
+    pub fn holds(&self, txid: Txid) -> bool {
+        self.text(&["getmempoolentry", &txid.to_string()]).is_ok()
+    }
+
     /// The confirmed transaction that spent an output, and its height.
     pub fn spender(&self, output: OutPoint) -> Result<Option<(Transaction, u32)>> {
         let outputs = json!([{ "txid": output.txid, "vout": output.vout }]).to_string();
@@ -180,10 +238,9 @@ impl Node {
     }
 
     /// Size in vB and fee in sats of a confirmed transaction, both worked out by the node.
-    pub fn measure(&self, tx: &Transaction, height: u32) -> Result<(u64, u64)> {
+    pub fn measure(&self, txid: Txid, height: u32) -> Result<(u64, u64)> {
         let block = self.text(&["getblockhash", &height.to_string()])?;
-        let txid = tx.compute_txid().to_string();
-        let found = self.json(&["getrawtransaction", &txid, "2", &block])?;
+        let found = self.json(&["getrawtransaction", &txid.to_string(), "2", &block])?;
         let fee = Amount::from_btc(found["fee"].as_f64().ok_or("no fee")?)?;
         Ok((found["vsize"].as_u64().ok_or("no vsize")?, fee.to_sat()))
     }

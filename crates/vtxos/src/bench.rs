@@ -82,10 +82,10 @@ pub fn run(case: &Case) -> Result<Row> {
 
     let (mut payments, mut stopped_by) = (0, None);
     while payments < case.payments {
-        let (wallet, operator) = (&mut world.wallet, &mut world.operator);
+        let (wallet, ledger) = (&mut world.wallet, &mut world.ledger);
         let service = &services[payments % services.len()];
         let id = format!("payment-{payments}");
-        match channel::pay(wallet, operator, &id, service, SATS, tip) {
+        match fixture::pay(wallet, ledger, &id, service, SATS, tip) {
             Ok(_) => payments += 1,
             Err(error) => {
                 stopped_by = Some(error);
@@ -93,11 +93,11 @@ pub fn run(case: &Case) -> Result<Row> {
             }
         }
     }
-    let (settlement, report) = world.settle(None)?;
+    let (settlement, report) = world.settle()?;
     if !report.shortfall.is_empty() {
         return Err("the last accepted state left a shortfall".into());
     }
-    let (vsize, fee_sats) = world.node.measure(&settlement, report.height)?;
+    let (vsize, fee_sats) = world.node.measure(report.txid, report.height)?;
     Ok(Row {
         payments,
         outputs: settlement.output.len(),
