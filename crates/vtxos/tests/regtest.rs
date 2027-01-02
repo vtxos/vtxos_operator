@@ -2,10 +2,11 @@
 
 use bitcoin::absolute::LockTime;
 use bitcoin::key::TapTweak;
-use bitcoin::secp256k1::{Message, SECP256K1};
+use bitcoin::secp256k1::{Keypair, Message, SECP256K1};
 use bitcoin::sighash::{Prevouts, SighashCache, TapSighashType};
 use bitcoin::transaction::Version;
 use bitcoin::{Amount, OutPoint, Sequence, Transaction, TxIn, TxOut, Witness};
+use channel::bump::{self, Coin, Waiting, CHILD_VSIZE};
 use channel::fixture::{self, amounts, DELAY, SEEDS};
 use channel::{own_key, Channel, Error};
 use vtxos::bench::{self, Row};
@@ -34,7 +35,7 @@ const EVERYTHING: [(&str, u64); 3] = [("A", 25_000), ("B", 10_000), ("C", 10_000
 
 #[test]
 fn normal_close() {
-    ends("Normal close", "S4 in block 103", 131, 53_500, &[]);
+    ends("Normal close", "S4 in block 103", 131, 53_260, &[]);
 }
 
 #[test]
@@ -45,13 +46,13 @@ fn operator_disappears() {
 
 #[test]
 fn late_close() {
-    ends("Late close", "S4 in block 130", 131, 53_500, &[]);
+    ends("Late close", "S4 in block 130", 131, 53_260, &[]);
 }
 
 #[test]
 fn stale_close() {
     let short = [("A", 5_000), ("B", 10_000), ("C", 10_000)];
-    ends("Stale close", "S1 in block 103", 131, 78_500, &short);
+    ends("Stale close", "S1 in block 103", 131, 78_260, &short);
 }
 
 #[test]
@@ -63,12 +64,12 @@ fn competing_spends_refund_first() {
 #[test]
 fn competing_spends_settlement_first() {
     let name = "Competing spends, settlement first";
-    ends(name, "S4 in block 131", 131, 53_500, &[]);
+    ends(name, "S4 in block 131", 131, 53_260, &[]);
 }
 
 #[test]
 fn renewal() {
-    ends("Renewal to block 160", "S4 in block 103", 161, 53_500, &[]);
+    ends("Renewal to block 160", "S4 in block 103", 161, 53_260, &[]);
 }
 
 #[test]
@@ -160,8 +161,8 @@ fn two_settlements_in_a_row_leave_the_exit_where_it_was() {
     let (_, report) = world.settle().unwrap();
     assert_eq!(report.height, 114);
     let (exit_height, sats, _) = world.leave().unwrap();
-    // 54,000, less 4,000, a second settlement fee and the exit's own fee.
-    assert_eq!((exit_height, sats), (H + 1, 48_500));
+    // 53,760, less 4,000, a second settlement fee and anchor, and the exit's own fee.
+    assert_eq!((exit_height, sats), (H + 1, 48_020));
 }
 
 #[test]
@@ -177,14 +178,30 @@ fn the_last_payment_before_the_expiry_limit_still_settles_in_time() {
     assert!(report.height <= H && report.shortfall.is_empty());
 }
 
+// Raising the fee.
+
+/// A confirmed coin that pays for children.
+fn fee_coin(world: &World, key: &Keypair, sats: u64) -> Coin {
+    let script = bump::script(key);
+    let (tx, _) = world.node.deposit(&script, sats).unwrap();
+    let vout = tx.output.iter().position(|o| o.script_pubkey == script);
+    Coin {
+        outpoint: OutPoint::new(tx.compute_txid(), vout.unwrap() as u32),
+        sats,
+    }
+}
+
 #[test]
-fn a_fee_that_became_too_low_cannot_be_raised_but_can_be_helped() {
-    // Nodes now want 5 sat/vB, and S4 was signed at 1,000 sats for 266 vB.
+fn a_fee_that_became_too_low_is_paid_by_a_child() {
+    // Nodes now want 5 sat/vB, and S4 was signed at 1,000 sats for 279 vB.
     let options = ["-minrelaytxfee=0.00005"];
     let mut world = World::with(fixture::example_agreement(), 0, &options).unwrap();
     for (n, (service, sats)) in fixture::PAYMENTS.into_iter().enumerate() {
         world.pay(&format!("p{n}"), service, sats).unwrap();
     }
+    // Anyone with a coin can do this, here service A.
+    let key = fixture::service_key("A");
+    let coin = fee_coin(&world, &key, 20_000);
     let channel = world.wallet.channel().clone();
     let settlement = world.ledger.close().unwrap();
     let refusal = world.node.check(&settlement).unwrap();
@@ -196,11 +213,86 @@ fn a_fee_that_became_too_low_cannot_be_raised_but_can_be_helped() {
     change.value -= Amount::from_sat(1_000);
     refused(&world, &raised, "Invalid Schnorr signature");
 
-    // Service A spends its own output to pay for both.
-    let child = child_of(&channel, &settlement, "A", 2_000);
-    let height = world.node.confirm_package(&settlement, &child).unwrap();
+    let vsize = channel.signed_vsize(&settlement);
+    let fee = bump::fee(1_000, vsize, 5_000, Waiting::Nothing, 45_000).unwrap();
+    let child = bump::child(&settlement, &[coin], &fee, &key).unwrap();
+    world.node.submit(&settlement, &child).unwrap();
+    world.node.mine(1).unwrap();
+    let height = world.node.confirmed(&settlement).unwrap();
+    assert_eq!(world.node.confirmed(&child).unwrap(), height);
+    assert_eq!(
+        world.node.measure(child.compute_txid(), height).unwrap(),
+        (CHILD_VSIZE, *fee.end())
+    );
     let report = world.reconcile(&settlement, height).unwrap();
     assert!(report.shortfall.is_empty());
+}
+
+#[test]
+fn a_better_child_replaces_the_one_that_waits() {
+    let mut world = World::paid().unwrap();
+    let key = fixture::fee_key();
+    let coins = [
+        fee_coin(&world, &key, 20_000),
+        fee_coin(&world, &key, 30_000),
+    ];
+    let channel = world.wallet.channel().clone();
+    let settlement = world.ledger.close().unwrap();
+    let vsize = channel.signed_vsize(&settlement);
+    world.node.broadcast(&settlement).unwrap();
+
+    // Service A spends its own output first, and that is the one child there can be.
+    let mut waiting = child_of(&channel, &settlement, "A", 2_000);
+    let mut paid = 2_000;
+    world.node.broadcast(&waiting).unwrap();
+    // The same coin again, and then another one.
+    for (rate, coin) in [(10_000, 0), (15_000, 0), (20_000, 1)] {
+        let there = Waiting::Settlement {
+            fee_sats: 1_000 + paid,
+            vsize: vsize + waiting.vsize() as u64,
+        };
+        let fee = bump::fee(1_000, vsize, rate, there, 45_000).unwrap();
+        let child = bump::child(&settlement, &coins[coin..=coin], &fee, &key).unwrap();
+        world.node.submit(&settlement, &child).unwrap();
+        assert!(world.node.holds(child.compute_txid()));
+        assert!(!world.node.holds(waiting.compute_txid()));
+        (waiting, paid) = (child, *fee.end());
+    }
+    world.node.mine(1).unwrap();
+    let height = world.node.confirmed(&waiting).unwrap();
+    assert_eq!(world.node.confirmed(&settlement).unwrap(), height);
+}
+
+/// From H on, the settlement needs a child to push out a refund that came first.
+#[test]
+fn a_refund_that_waits_is_outbid_unless_it_pays_more() {
+    let mut world = World::paid().unwrap();
+    let key = fixture::fee_key();
+    let coin = fee_coin(&world, &key, 40_000);
+    let vsize = world.wallet.channel().clone();
+    let settlement = world.ledger.close().unwrap();
+    let vsize = vsize.signed_vsize(&settlement);
+    world.node.mine_to(H).unwrap();
+
+    let refund = |fee| world.wallet.refund(home(&world.wallet), fee).unwrap();
+    let rival = |refund: &Transaction, fee_sats| Waiting::Rival {
+        fee_sats,
+        vsize: refund.vsize() as u64,
+    };
+    let (cheap, dear) = (refund(2_000), refund(20_000));
+    world.node.broadcast(&cheap).unwrap();
+    assert!(world.node.broadcast(&settlement).is_err());
+    let fee = bump::fee(1_000, vsize, 1_000, rival(&cheap, 2_000), 30_000).unwrap();
+    let child = bump::child(&settlement, &[coin], &fee, &key).unwrap();
+    world.node.submit(&settlement, &child).unwrap();
+    assert!(world.node.holds(settlement.compute_txid()));
+    assert!(!world.node.holds(cheap.compute_txid()));
+
+    world.node.broadcast(&dear).unwrap();
+    assert!(!world.node.holds(settlement.compute_txid()));
+    let beaten = bump::fee(1_000, vsize, 1_000, rival(&dear, 20_000), 30_000);
+    assert_eq!(beaten, None);
+    assert!(world.node.submit(&settlement, &child).is_err());
 }
 
 /// Spends what a settlement paid a service, leaving a fee.
@@ -209,7 +301,7 @@ fn child_of(channel: &Channel, parent: &Transaction, service: &str, fee: u64) ->
     let mut outputs = (0..).zip(&parent.output);
     let (vout, paid) = outputs.find(|(_, o)| o.script_pubkey == *script).unwrap();
     let mut child = Transaction {
-        version: Version::TWO,
+        version: Version(3),
         lock_time: LockTime::ZERO,
         input: vec![TxIn {
             previous_output: OutPoint::new(parent.compute_txid(), vout),
@@ -241,8 +333,8 @@ fn repeat_payments_do_not_grow_the_settlement() {
         0,
         Row {
             payments: 100,
-            outputs: 2,
-            vsize: 180,
+            outputs: 3,
+            vsize: 193,
             fee_sats: 1_000,
             stopped_by: None,
         },
@@ -254,11 +346,11 @@ fn one_service_is_stopped_by_dust() {
     measures(
         1,
         Row {
-            payments: 197,
-            outputs: 2,
-            vsize: 180,
+            payments: 196,
+            outputs: 3,
+            vsize: 193,
             fee_sats: 1_000,
-            stopped_by: Some(Error::Dust { sats: 0 }),
+            stopped_by: Some(Error::Dust { sats: 260 }),
         },
     );
 }
@@ -267,14 +359,14 @@ fn one_service_is_stopped_by_dust() {
 fn new_services_are_stopped_by_the_feerate() {
     let limit = Error::FeerateTooLow {
         fee_sats: 1_000,
-        vsize: 1_040,
+        vsize: 1_010,
     };
     measures(
         2,
         Row {
-            payments: 20,
+            payments: 19,
             outputs: 21,
-            vsize: 997,
+            vsize: 967,
             fee_sats: 1_000,
             stopped_by: Some(limit),
         },
@@ -287,22 +379,22 @@ fn with_a_larger_fee_they_are_stopped_by_size() {
         3,
         Row {
             payments: 43,
-            outputs: 44,
-            vsize: 1_986,
+            outputs: 45,
+            vsize: 1_999,
             fee_sats: 5_000,
-            stopped_by: Some(Error::TooLarge { vsize: 2_029 }),
+            stopped_by: Some(Error::TooLarge { vsize: 2_042 }),
         },
     );
 }
 
 #[test]
-fn a_hundred_services_make_a_hundred_and_one_outputs() {
+fn a_hundred_services_fit_into_one_settlement() {
     measures(
         4,
         Row {
             payments: 100,
-            outputs: 101,
-            vsize: 4_437,
+            outputs: 102,
+            vsize: 4_450,
             fee_sats: 1_000,
             stopped_by: None,
         },

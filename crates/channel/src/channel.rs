@@ -16,6 +16,10 @@ use crate::messages::{Obligation, Receipt, Renewal, Request};
 use crate::policy::{Expiry, Policy};
 use crate::Error;
 
+/// What goes to the anchor of every settlement: an output that anyone can spend, so that a child
+/// can pay a higher fee for both. It is the least that nodes relay.
+pub const ANCHOR_SATS: u64 = 240;
+
 /// The services a user can pay, each with one fixed payout script.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Registry {
@@ -31,7 +35,7 @@ pub struct Limits {
     pub min_feerate: u64,
     /// Of the signed settlement, in vB.
     pub max_vsize: u64,
-    /// For every output, change included.
+    /// For every output but the anchor, change included.
     pub dust_sats: u64,
     /// Blocks left in which a settlement can confirm before the user can contest it.
     pub min_blocks_left: u32,
@@ -117,7 +121,8 @@ pub struct Report {
 impl Channel {
     pub fn new(policy: Policy, agreement: Agreement) -> Result<Self, Error> {
         let scripts: BTreeSet<_> = agreement.registry.payouts.values().collect();
-        if scripts.len() != agreement.registry.payouts.len() {
+        let anchor = scripts.contains(&ScriptBuf::new_p2a());
+        if scripts.len() != agreement.registry.payouts.len() || anchor {
             return Err(Error::DuplicateOutput);
         }
         if agreement.fee_sats > agreement.limits.max_fee_sats {
@@ -198,8 +203,11 @@ impl Channel {
         }
     }
 
-    /// The unsigned settlement of a state: one output per paid service, sorted by script, then
-    /// the change, which the user can take alone after `change_height`.
+    /// The unsigned settlement of a state: the anchor, one output per paid service, sorted by
+    /// script, then the change, which the user can take alone after `change_height`.
+    ///
+    /// Version 3 lets it have one small unconfirmed child, so nobody can use the anchor to make
+    /// raising the fee expensive.
     pub fn settlement(&self, state: &State, change_height: u32) -> Result<Transaction, Error> {
         let funding = self.funding()?;
         let output = |sats, script_pubkey| TxOut {
@@ -208,6 +216,7 @@ impl Channel {
         };
         let mut change = (funding.value_sats)
             .checked_sub(self.agreement.fee_sats)
+            .and_then(|sats| sats.checked_sub(ANCHOR_SATS))
             .ok_or(Error::InsufficientFunds)?;
         let mut outputs = Vec::new();
         for (service, sats) in &state.paid {
@@ -217,6 +226,7 @@ impl Channel {
             outputs.push(output(*sats, script.clone()));
         }
         outputs.sort_by(|a, b| a.script_pubkey.cmp(&b.script_pubkey));
+        outputs.insert(0, output(ANCHOR_SATS, ScriptBuf::new_p2a()));
         outputs.push(output(change, self.change(change_height).script_pubkey()));
 
         let scripts: BTreeSet<_> = outputs.iter().map(|o| &o.script_pubkey).collect();
@@ -224,7 +234,7 @@ impl Channel {
             return Err(Error::DuplicateOutput);
         }
         Ok(Transaction {
-            version: Version::TWO,
+            version: Version(3),
             lock_time: LockTime::ZERO,
             input: vec![TxIn {
                 previous_output: funding.outpoint,
@@ -311,7 +321,7 @@ impl Channel {
         if fee_sats < vsize.saturating_mul(limits.min_feerate) {
             return Err(Error::FeerateTooLow { fee_sats, vsize });
         }
-        for output in &tx.output {
+        for output in tx.output.iter().skip(1) {
             // Some scripts need more than the configured minimum before nodes relay them.
             let relayable = output.script_pubkey.minimal_non_dust().to_sat();
             let sats = output.value.to_sat();
@@ -348,7 +358,13 @@ impl Channel {
         if tx.input.len() != 1 || tx.input[0].previous_output != funding.outpoint {
             return Err(Error::WrongInput);
         }
-        let Some((change, payouts)) = tx.output.split_last() else {
+        let Some((anchor, rest)) = tx.output.split_first() else {
+            return Err(Error::NotCanonical);
+        };
+        if *anchor != expected.output[0] {
+            return Err(Error::WrongAnchor);
+        }
+        let Some((change, payouts)) = rest.split_last() else {
             return Err(Error::NotCanonical);
         };
         let registry = &self.agreement.registry.payouts;

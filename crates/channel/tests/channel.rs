@@ -10,14 +10,17 @@ use bitcoin::secp256k1::schnorr::Signature;
 use bitcoin::secp256k1::{constants, Keypair, XOnlyPublicKey, SECP256K1};
 use bitcoin::sighash::{Prevouts, SighashCache, TapSighash, TapSighashType};
 use bitcoin::taproot::{ControlBlock, LeafVersion, TapLeafHash};
+use bitcoin::transaction::Version;
 use bitcoin::{Amount, OutPoint, PubkeyHash, ScriptBuf, Sequence, Transaction, TxOut, Txid};
 use serde_json::{json, Value};
 
+use channel::bump::{self, Coin, Waiting, CHILD_VSIZE};
 use channel::fixture::{self, TempDir, DELAY, DEPOSIT_SATS, FEE_SATS, PAYMENTS, SEEDS};
 use channel::ledger::MAX_PAYMENTS;
 use channel::policy::{Expiry, NUMS};
 use channel::{
     own_key, Agreement, Error, Ledger, Obligation, Receipt, Renewal, Request, Spend, State, Wallet,
+    ANCHOR_SATS,
 };
 
 const TIP: u32 = 102;
@@ -119,10 +122,10 @@ fn the_exit_block_follows_the_deposit_and_then_never_moves() {
 fn s1_to_s4_match_the_table() {
     let (_dir, mut wallet, mut ledger) = example();
     let rows = [
-        (79_000, [20_000, 0, 0], 180),
-        (69_000, [20_000, 10_000, 0], 223),
-        (59_000, [20_000, 10_000, 10_000], 266),
-        (54_000, [25_000, 10_000, 10_000], 266),
+        (78_760, [20_000, 0, 0], 193),
+        (68_760, [20_000, 10_000, 0], 236),
+        (58_760, [20_000, 10_000, 10_000], 279),
+        (53_760, [25_000, 10_000, 10_000], 279),
     ];
     let outpoint = wallet.channel().funding().unwrap().outpoint;
     for (n, ((service, sats), (change, paid, vsize))) in PAYMENTS.iter().zip(rows).enumerate() {
@@ -138,14 +141,20 @@ fn s1_to_s4_match_the_table() {
         assert_eq!(tx.input.len(), 1);
         assert_eq!(tx.input[0].previous_output, outpoint);
         assert_eq!(wallet.channel().signed_vsize(&tx), vsize);
-        let (last, services) = tx.output.split_last().unwrap();
+        assert_eq!(tx.version.0, 3);
+        let (anchor, rest) = tx.output.split_first().unwrap();
+        assert!(
+            anchor.script_pubkey == ScriptBuf::new_p2a() && anchor.value.to_sat() == ANCHOR_SATS
+        );
+        let (last, services) = rest.split_last().unwrap();
         assert_eq!(last.value.to_sat(), change);
         assert_eq!(
             services.len(),
             paid.iter().filter(|sats| **sats > 0).count()
         );
         assert!(services.is_sorted_by(|a, b| a.script_pubkey < b.script_pubkey));
-        assert_eq!(change + paid.iter().sum::<u64>() + FEE_SATS, DEPOSIT_SATS);
+        let paid: u64 = paid.iter().sum();
+        assert_eq!(ANCHOR_SATS + paid + change + FEE_SATS, DEPOSIT_SATS);
     }
 }
 
@@ -175,7 +184,7 @@ fn the_wallet_signs_only_its_own_transaction() {
     later.expiry = Expiry::Height(H + 1);
     let mut earlier = boarding.clone();
     earlier.expiry = Expiry::Height(H - 1);
-    let change_script = honest.output[3].script_pubkey.clone();
+    let change_script = honest.output[4].script_pubkey.clone();
     let unexpected = |script: &ScriptBuf| Error::UnexpectedOutput(script.to_hex_string());
 
     type Change<'a> = Box<dyn Fn(&mut Transaction) + 'a>;
@@ -198,11 +207,11 @@ fn the_wallet_signs_only_its_own_transaction() {
         (
             "an extra output",
             Box::new(|tx| {
-                shift(&mut tx.output[3].value, -330);
+                shift(&mut tx.output[4].value, -330);
                 let script_pubkey = stranger.clone();
                 let value = Amount::from_sat(330);
                 tx.output.insert(
-                    0,
+                    1,
                     TxOut {
                         value,
                         script_pubkey,
@@ -217,47 +226,47 @@ fn the_wallet_signs_only_its_own_transaction() {
                 let mut half = output_of(tx, "A").clone();
                 half.value = Amount::from_sat(12_500);
                 output_of(tx, "A").value = half.value;
-                tx.output.insert(0, half);
+                tx.output.insert(1, half);
             }),
             Error::DuplicateOutput,
         ),
         (
             "change that is not last",
-            Box::new(|tx| tx.output.swap(0, 3)),
+            Box::new(|tx| tx.output.swap(1, 4)),
             unexpected(&change_script),
         ),
         (
             "an extended expiry",
-            Box::new(|tx| tx.output[3].script_pubkey = later.script_pubkey()),
+            Box::new(|tx| tx.output[4].script_pubkey = later.script_pubkey()),
             Error::ChangePolicy,
         ),
         (
             "a shortened expiry",
-            Box::new(|tx| tx.output[3].script_pubkey = earlier.script_pubkey()),
+            Box::new(|tx| tx.output[4].script_pubkey = earlier.script_pubkey()),
             Error::ChangePolicy,
         ),
         (
             "a fresh relative delay",
-            Box::new(|tx| tx.output[3].script_pubkey = boarding.script_pubkey()),
+            Box::new(|tx| tx.output[4].script_pubkey = boarding.script_pubkey()),
             Error::ChangePolicy,
         ),
         (
             "change to someone else",
-            Box::new(|tx| tx.output[3].script_pubkey = stranger.clone()),
+            Box::new(|tx| tx.output[4].script_pubkey = stranger.clone()),
             Error::ChangePolicy,
         ),
         (
             "a decreased balance",
             Box::new(|tx| {
                 shift(&mut output_of(tx, "B").value, -1);
-                shift(&mut tx.output[3].value, 1);
+                shift(&mut tx.output[4].value, 1);
             }),
             Error::BalanceDecreased("B".into()),
         ),
         (
             "a dropped service",
             Box::new(|tx| {
-                shift(&mut tx.output[3].value, 10_000);
+                shift(&mut tx.output[4].value, 10_000);
                 let script = script_of("C");
                 tx.output.retain(|o| o.script_pubkey != script);
             }),
@@ -267,7 +276,7 @@ fn the_wallet_signs_only_its_own_transaction() {
             "a larger increment",
             Box::new(|tx| {
                 shift(&mut output_of(tx, "A").value, 1);
-                shift(&mut tx.output[3].value, -1);
+                shift(&mut tx.output[4].value, -1);
             }),
             Error::WrongIncrement("A".into()),
         ),
@@ -275,7 +284,7 @@ fn the_wallet_signs_only_its_own_transaction() {
             "a smaller increment",
             Box::new(|tx| {
                 shift(&mut output_of(tx, "A").value, -1);
-                shift(&mut tx.output[3].value, 1);
+                shift(&mut tx.output[4].value, 1);
             }),
             Error::WrongIncrement("A".into()),
         ),
@@ -283,29 +292,57 @@ fn the_wallet_signs_only_its_own_transaction() {
             "an increment to another service",
             Box::new(|tx| {
                 shift(&mut output_of(tx, "C").value, 10);
-                shift(&mut tx.output[3].value, -10);
+                shift(&mut tx.output[4].value, -10);
             }),
             Error::WrongIncrement("C".into()),
         ),
         (
             "an excess fee",
-            Box::new(|tx| shift(&mut tx.output[3].value, -1)),
+            Box::new(|tx| shift(&mut tx.output[4].value, -1)),
             Error::WrongFee,
         ),
         (
             "a smaller fee",
-            Box::new(|tx| shift(&mut tx.output[3].value, 1)),
+            Box::new(|tx| shift(&mut tx.output[4].value, 1)),
             Error::WrongFee,
         ),
         (
             "amounts that overflow",
-            Box::new(|tx| tx.output[3].value = Amount::from_sat(u64::MAX)),
+            Box::new(|tx| tx.output[4].value = Amount::from_sat(u64::MAX)),
             Error::WrongFee,
         ),
         (
             "outputs out of order",
-            Box::new(|tx| tx.output.swap(0, 1)),
+            Box::new(|tx| tx.output.swap(1, 2)),
             Error::OutputOrder,
+        ),
+        (
+            "no anchor",
+            Box::new(|tx| drop(tx.output.remove(0))),
+            Error::WrongAnchor,
+        ),
+        (
+            "an anchor in another place",
+            Box::new(|tx| tx.output.swap(0, 1)),
+            Error::WrongAnchor,
+        ),
+        (
+            "a larger anchor",
+            Box::new(|tx| {
+                shift(&mut tx.output[0].value, 1);
+                shift(&mut tx.output[4].value, -1);
+            }),
+            Error::WrongAnchor,
+        ),
+        (
+            "an anchor that is not for everyone",
+            Box::new(|tx| tx.output[0].script_pubkey = stranger.clone()),
+            Error::WrongAnchor,
+        ),
+        (
+            "a version that allows any number of children",
+            Box::new(|tx| tx.version = Version::TWO),
+            Error::NotCanonical,
         ),
         (
             "a timelock on the settlement",
@@ -371,8 +408,8 @@ fn the_operator_refuses_bad_requests() {
             change(|r| (r.service, r.sats) = ("A".into(), u64::MAX)),
             Error::Overflow,
         ),
-        (change(|r| r.sats = 69_001), Error::InsufficientFunds),
-        (change(|r| r.sats = 69_000), Error::Dust { sats: 0 }),
+        (change(|r| r.sats = 68_761), Error::InsufficientFunds),
+        (change(|r| r.sats = 68_760), Error::Dust { sats: 0 }),
         (
             change(|r| r.id = "p1".into()),
             Error::ReusedRequestId("p1".into()),
@@ -530,9 +567,9 @@ fn payments_stop_at_the_feerate_floor() {
     let agreement = fixture::agreement(&fixture::numbered_services(21));
     let error = Error::FeerateTooLow {
         fee_sats: 1_000,
-        vsize: 1_040,
+        vsize: 1_010,
     };
-    stops_after(agreement, 20, 500, error);
+    stops_after(agreement, 19, 500, error);
 }
 
 #[test]
@@ -540,21 +577,21 @@ fn payments_stop_at_the_size_limit() {
     let mut agreement = fixture::agreement(&fixture::numbered_services(44));
     agreement.fee_sats = 5_000;
     agreement.limits.max_fee_sats = 5_000;
-    stops_after(agreement, 43, 500, Error::TooLarge { vsize: 2_029 });
+    stops_after(agreement, 43, 500, Error::TooLarge { vsize: 2_042 });
 }
 
 #[test]
 fn payments_stop_before_any_output_is_dust() {
-    // 99,000 to spend: this leaves 329 in change, then pays a service 329.
+    // 98,760 to spend: this leaves 329 in change, then pays a service 329.
     let agreement = fixture::example_agreement();
-    for sats in [98_671, 329] {
+    for sats in [98_431, 329] {
         stops_after(agreement.clone(), 0, sats, Error::Dust { sats: 329 });
     }
     let (_dir, mut wallet, mut ledger) = example();
     fixture::pay(&mut wallet, &mut ledger, "p1", "A", 330, TIP).unwrap();
-    fixture::pay(&mut wallet, &mut ledger, "p2", "A", 98_340, TIP).unwrap();
+    fixture::pay(&mut wallet, &mut ledger, "p2", "A", 98_100, TIP).unwrap();
     let close = ledger.close().unwrap();
-    assert_eq!(close.output[1].value.to_sat(), 330);
+    assert_eq!(close.output[2].value.to_sat(), 330);
 
     // Nodes want more in an output that costs more to spend, whatever the configured minimum.
     let mut agreement = agreement;
@@ -642,6 +679,10 @@ fn terms_that_cannot_work_are_refused_before_boarding() {
     greedy.fee_sats = 1_001;
     let error = Error::FeeTooHigh { fee_sats: 1_001 };
     assert_eq!(open(greedy, DELAY), Some(error));
+    let mut anyone = good.clone();
+    let payouts = &mut anyone.registry.payouts;
+    payouts.insert("B".into(), ScriptBuf::new_p2a());
+    assert_eq!(open(anyone, DELAY), Some(Error::DuplicateOutput));
     let mut shared = good;
     let script = shared.registry.payouts["A"].clone();
     shared.registry.payouts.insert("B".into(), script);
@@ -937,7 +978,7 @@ fn reconciling_names_what_each_service_is_still_owed() {
     let short = fixture::amounts([("A", 5_000), ("B", 10_000), ("C", 10_000)]);
     assert_eq!(report.shortfall, short);
     let funding = ledger.channel().funding().unwrap();
-    assert_eq!(funding.value_sats, 79_000);
+    assert_eq!(funding.value_sats, 78_760);
     assert_eq!(wallet.confirm(&stale, 110), Ok(report));
 
     let report = left.confirm(&refunded, 131).unwrap();
@@ -961,7 +1002,7 @@ fn an_unacknowledged_payment_can_still_be_settled() {
     assert_eq!((report.spend, report.latest), (Spend::Settled(2), 1));
     assert!(report.shortfall.is_empty());
     assert_eq!(wallet.pending(), None);
-    assert_eq!(wallet.channel().funding().unwrap().value_sats, 69_000);
+    assert_eq!(wallet.channel().funding().unwrap().value_sats, 68_760);
 }
 
 #[test]
@@ -977,10 +1018,10 @@ fn an_old_backup_still_finds_the_change() {
     let report = restored.confirm(&close, 103).unwrap();
     assert_eq!(report.spend, Spend::Unknown);
     let funding = restored.channel().funding().unwrap();
-    assert_eq!(funding.value_sats, 69_000);
+    assert_eq!(funding.value_sats, 68_760);
     assert_eq!(restored.channel().exit_height(), Ok(H + 1));
     let refund = restored.refund(script_of("A"), 500).unwrap();
-    assert_eq!(refund.output[0].value.to_sat(), 68_500);
+    assert_eq!(refund.output[0].value.to_sat(), 68_260);
 }
 
 // Renewal.
@@ -998,7 +1039,7 @@ fn only_a_separate_authorization_moves_the_exit() {
     let mut further = tx.clone();
     let mut policy = wallet.channel().policy.clone();
     policy.expiry = Expiry::Height(161);
-    further.output[3].script_pubkey = policy.script_pubkey();
+    further.output[4].script_pubkey = policy.script_pubkey();
     let refused = wallet.sign_renewal(&renewal, &further, TIP, never);
     assert_eq!(refused, Err(Error::ChangePolicy));
 
@@ -1038,7 +1079,7 @@ fn only_a_separate_authorization_moves_the_exit() {
     }
     assert_eq!(wallet.channel(), ledger.channel());
     assert_eq!(wallet.channel().policy.expiry, Expiry::Height(160));
-    assert_eq!(wallet.channel().funding().unwrap().value_sats, 54_000);
+    assert_eq!(wallet.channel().funding().unwrap().value_sats, 53_760);
     fixture::pay(&mut wallet, &mut ledger, "p5", "A", 1_000, 103).unwrap();
 }
 
@@ -1103,4 +1144,107 @@ fn a_backup_from_before_a_renewal_says_it_lost_the_change() {
     assert_eq!(restored.confirm(&close, 103), Err(Error::LostChange));
     // It does not forget the channel, as it would if nothing were left.
     assert_eq!(*restored.channel(), before);
+}
+
+// Raising a settlement's fee. S4 pays 1,000 sats for 279 vB.
+
+const SETTLEMENT: u64 = 279;
+const BOTH: u64 = SETTLEMENT + CHILD_VSIZE;
+
+fn fee(rate: u64, waiting: Waiting, most_sats: u64) -> Option<std::ops::RangeInclusive<u64>> {
+    bump::fee(FEE_SATS, SETTLEMENT, rate, waiting, most_sats)
+}
+
+#[test]
+fn the_rate_rises_as_the_expiry_comes_closer() {
+    let rates = [9, 6, 5, 4, 2, 0].map(|left| bump::rate(4_000, left, 6));
+    assert_eq!(rates, [4_000, 4_000, 5_000, 6_000, 8_000, 10_000]);
+    // Whatever a node says, nothing overflows.
+    let rate = bump::rate(u64::MAX, 0, 6);
+    assert_eq!(fee(rate, Waiting::Nothing, 5_000), Some(1..=5_000));
+}
+
+#[test]
+fn a_child_pays_what_both_need_and_never_more_than_allowed() {
+    // 10 sat/vB for both, of which the settlement pays 1,000 sats itself.
+    let all = BOTH * 10 - FEE_SATS;
+    assert_eq!(fee(10_000, Waiting::Nothing, 50_000), Some(1..=all));
+    assert_eq!(fee(10_000, Waiting::Nothing, 2_000), Some(1..=2_000));
+    // Nobody is owed anything, or the settlement pays enough alone.
+    assert_eq!(fee(10_000, Waiting::Nothing, 0), None);
+    assert_eq!(fee(2_000, Waiting::Nothing, 50_000), None);
+}
+
+#[test]
+fn a_waiting_child_is_replaced_only_by_one_that_is_worth_it() {
+    let waiting = |child| Waiting::Settlement {
+        fee_sats: FEE_SATS + child,
+        vsize: BOTH,
+    };
+    let all = BOTH * 10 - FEE_SATS;
+    assert_eq!(fee(10_000, waiting(all), 50_000), None);
+    // A little short: then at least a tenth more, and something for its relay.
+    let (tenth, relay) = ((all - 1) + (all - 1).div_ceil(10), 1_000 + CHILD_VSIZE);
+    assert_eq!(fee(10_000, waiting(all - 1), 50_000), Some(tenth..=tenth));
+    assert_eq!(fee(10_000, waiting(1_000), 50_000), Some(relay..=all));
+    // It pays all that is allowed already.
+    assert_eq!(fee(10_000, waiting(2_000), 2_000), None);
+    // The settlement waits alone.
+    let alone = Waiting::Settlement {
+        fee_sats: FEE_SATS,
+        vsize: SETTLEMENT,
+    };
+    assert_eq!(fee(10_000, alone, 50_000), Some(1..=all));
+}
+
+#[test]
+fn a_refund_is_outbid_or_left_alone() {
+    let refund = |fee_sats, vsize| Waiting::Rival { fee_sats, vsize };
+    // It costs 3.57 sat/vB, which both together have to beat by a tenth.
+    let least = (550 * BOTH).div_ceil(140) - FEE_SATS;
+    let at_the_least = fee(1_000, refund(500, 140), 50_000);
+    assert_eq!(at_the_least, Some(least..=least));
+    // A large one has to be beaten in all.
+    let least = 5_000 + BOTH - FEE_SATS;
+    let at_the_least = fee(1_000, refund(5_000, 10_000), 50_000);
+    assert_eq!(at_the_least, Some(least..=least));
+    assert_eq!(fee(50_000, refund(500, 140), 500), None);
+}
+
+#[test]
+fn a_child_takes_the_smallest_coin_that_is_enough() {
+    let (_dir, mut wallet, mut ledger) = example();
+    pay(&mut wallet, &mut ledger, 4);
+    let settlement = ledger.close().unwrap();
+    assert_eq!(ledger.owed_sats(), 45_000);
+    let key = fixture::fee_key();
+    let coin = |n: u8, sats| Coin {
+        outpoint: OutPoint::new(Txid::from_byte_array([n; 32]), 0),
+        sats,
+    };
+    let coins = [
+        coin(1, 50_000),
+        coin(2, 3_090),
+        coin(3, 3_089),
+        coin(4, 200),
+    ];
+    let child = |coins: &[Coin], fee| bump::child(&settlement, coins, &fee, &key);
+
+    let tx = child(&coins, 1..=3_000).unwrap();
+    assert_eq!(tx.vsize() as u64, CHILD_VSIZE);
+    let anchor = OutPoint::new(settlement.compute_txid(), 0);
+    let spends: Vec<_> = tx.input.iter().map(|i| i.previous_output).collect();
+    assert_eq!(spends, [anchor, coins[1].outpoint]);
+    assert_eq!(tx.output.len(), 1);
+    assert_eq!(tx.output[0].script_pubkey, bump::script(&key));
+    // The coin and the anchor, less the fee.
+    assert_eq!(tx.output[0].value.to_sat(), 330);
+
+    // None is enough: the largest pays what it can, as long as nodes would take that.
+    let tx = child(&coins[1..], 1..=9_000).unwrap();
+    assert_eq!(tx.input[1].previous_output, coins[1].outpoint);
+    assert_eq!(tx.output[0].value.to_sat(), 330);
+    assert_eq!(child(&coins[1..], 3_001..=9_000), None);
+    assert_eq!(child(&coins[3..], 200..=9_000), None);
+    assert_eq!(child(&[], 1..=9_000), None);
 }

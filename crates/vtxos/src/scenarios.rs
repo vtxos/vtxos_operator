@@ -6,7 +6,7 @@ use std::fmt::Write;
 use bitcoin::secp256k1::SECP256K1;
 use bitcoin::{ScriptBuf, Transaction};
 use channel::fixture::{self, TempDir, DELAY, DEPOSIT_SATS, FEE_SATS, PAYMENTS};
-use channel::{Agreement, Ledger, Receipt, Report, Spend, Wallet};
+use channel::{Agreement, Ledger, Receipt, Report, Spend, Wallet, ANCHOR_SATS};
 
 use crate::node::Node;
 use crate::Result;
@@ -242,6 +242,8 @@ fn normal_close() -> Result<Outcome> {
         left.len() == on_chain.output.len(),
         "every script appears once",
     )?;
+    let anchor = left.remove(&ScriptBuf::new_p2a());
+    expect(anchor == Some(ANCHOR_SATS), "there is an anchor")?;
     for (service, sats) in [("A", 25_000), ("B", 10_000), ("C", 10_000)] {
         let script = &boarding.agreement.registry.payouts[service];
         let paid = left.remove(script) == Some(sats);
@@ -250,7 +252,7 @@ fn normal_close() -> Result<Outcome> {
     let channel = world.wallet.channel().clone();
     let change = left.remove(&channel.policy.script_pubkey());
     expect(
-        change == Some(54_000) && left.is_empty(),
+        change == Some(53_760) && left.is_empty(),
         "the rest is change",
     )?;
     expect(

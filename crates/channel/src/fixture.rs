@@ -39,6 +39,11 @@ pub fn service_key(name: &str) -> Keypair {
     named_key(&format!("service {name}"))
 }
 
+/// Of the coins with which the operator raises fees.
+pub fn fee_key() -> Keypair {
+    named_key("fee wallet")
+}
+
 /// One plain key where the joint key A + O goes. An enclave makes that one, and nobody has all of
 /// it.
 pub fn joint_key() -> Keypair {

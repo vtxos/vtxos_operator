@@ -64,6 +64,11 @@ impl Ledger {
         self.closing.as_ref()
     }
 
+    /// What services are to get from the settlement of the last state.
+    pub fn owed_sats(&self) -> u64 {
+        self.state.paid.values().sum()
+    }
+
     pub fn reports(&self) -> &[Report] {
         &self.reports
     }

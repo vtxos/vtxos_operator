@@ -132,7 +132,8 @@ impl Node {
     /// Runs one RPC.
     fn text(&self, command: &[&str]) -> Result<String> {
         let cli = ["exec", &self.name, "bitcoin-cli", "-regtest"];
-        docker(&[&cli[..], &["-datadir=/data"], command].concat())
+        // An enclave keeps a wallet of its own in the same node.
+        docker(&[&cli[..], &["-datadir=/data", "-rpcwallet=regtest"], command].concat())
     }
 
     fn json(&self, command: &[&str]) -> Result<Value> {
@@ -182,23 +183,25 @@ impl Node {
         })
     }
 
+    pub fn broadcast(&self, tx: &Transaction) -> Result<()> {
+        (self.text(&["sendrawtransaction", &serialize_hex(tx)])).map(drop)
+    }
+
     /// Broadcasts a transaction and mines it into the next block. Returns that block's height.
     pub fn confirm(&self, tx: &Transaction) -> Result<u32> {
-        self.text(&["sendrawtransaction", &serialize_hex(tx)])?;
+        self.broadcast(tx)?;
         self.mine(1)?;
         self.confirmed(tx)
     }
 
-    /// Broadcasts a parent and the child that pays for it, and mines both.
-    pub fn confirm_package(&self, parent: &Transaction, child: &Transaction) -> Result<u32> {
+    /// Broadcasts a parent and the child that pays for it.
+    pub fn submit(&self, parent: &Transaction, child: &Transaction) -> Result<()> {
         let txs = json!([serialize_hex(parent), serialize_hex(child)]).to_string();
         let result = self.json(&["submitpackage", &txs])?;
         if result["package_msg"] != "success" {
             return Err(format!("package refused: {result}").into());
         }
-        self.mine(1)?;
-        self.confirmed(child)?;
-        self.confirmed(parent)
+        Ok(())
     }
 
     /// Mines exactly these transactions, past the mempool's own rules. What is refused here breaks
@@ -210,7 +213,8 @@ impl Node {
         self.height()
     }
 
-    fn confirmed(&self, tx: &Transaction) -> Result<u32> {
+    /// The height of the block that has this transaction.
+    pub fn confirmed(&self, tx: &Transaction) -> Result<u32> {
         let (found, height) = (self.spender(tx.input[0].previous_output)?)
             .ok_or("the transaction did not confirm")?;
         if found != *tx {

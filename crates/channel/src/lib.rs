@@ -5,6 +5,7 @@
 //! here make or use the joint key A + O. The enclave runtime makes it when a wallet registers, and
 //! each side signs with its half through the runtime's own code.
 
+pub mod bump;
 mod channel;
 pub mod fixture;
 pub mod ledger;
@@ -15,7 +16,9 @@ mod wallet;
 
 use std::fmt;
 
-pub use channel::{Agreement, Channel, Funding, Limits, Registry, Report, Spend, State};
+pub use channel::{
+    Agreement, Channel, Funding, Limits, Registry, Report, Spend, State, ANCHOR_SATS,
+};
 pub use ledger::Ledger;
 pub use messages::{Answer, Commitment, Half, Obligation, Open, Proposal, Proposed, Receipt};
 pub use messages::{Renewal, Request, Status};
@@ -73,6 +76,8 @@ pub enum Error {
     },
     // The operator's transaction, as the wallet checks it.
     WrongInput,
+    /// The first output is not the agreed anchor, so nobody could raise the fee later.
+    WrongAnchor,
     /// Pays a script that is no registered service's.
     UnexpectedOutput(String),
     DuplicateOutput,
