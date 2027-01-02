@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use channel::fixture::TempDir;
 
-const VTXOS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../target/debug/vtxos");
+const VTXOS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/debug/vtxos");
 
 /// A folder with a node and an enclave of its own.
 struct Shell {

@@ -11,15 +11,15 @@ publish = false
 
 [dependencies]
 bitcoin = "=0.32.103"
-channel = { path = "../crates/channel" }
-enclave-runtime = { path = "../../enclave-runtime-services/runtime", features = ["testing"] }
+channel = { path = "../../crates/channel" }
+enclave-runtime = { path = "../../../enclave-runtime-services/runtime", features = ["testing"] }
 serde_json = "=1.0.157"
 tokio = { version = "1", features = ["rt-multi-thread"] }
-vtxos = { path = "../crates/vtxos" }
+vtxos = { path = "../vtxos" }
 
 [dev-dependencies]
 tracing-subscriber = "0.3"
-vtxos-client = { path = "../../enclave-runtime-services/clients/react-native/rust/vtxos-client" }
+vtxos-client = { path = "../../../enclave-runtime-services/clients/react-native/rust/vtxos-client" }
 
 # Compiling the guests takes the runtime a minute without this, each time an enclave starts.
 [profile.dev.package."*"]

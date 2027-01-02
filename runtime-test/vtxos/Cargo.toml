@@ -7,7 +7,7 @@ publish.workspace = true
 
 [dependencies]
 bitcoin.workspace = true
-channel = { path = "../channel" }
+channel = { path = "../../crates/channel" }
 rand_core.workspace = true
 serde.workspace = true
 serde_json.workspace = true

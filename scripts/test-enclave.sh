@@ -10,6 +10,6 @@ trap 'docker network rm vtxos-enclave >/dev/null 2>&1 || true' EXIT
 
 scripts/build-guests.sh
 cargo build --package vtxos
-cd enclave
+cd runtime-test/enclave
 # Each test has a node and an enclave of its own.
 RUST_TEST_THREADS="${RUST_TEST_THREADS:-4}" cargo test "$@"

@@ -23,7 +23,7 @@ use vtxos::Result;
 
 /// A guest as `scripts/build-guests.sh` built it.
 fn built(guest: &str) -> Result<Vec<u8>> {
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../guests/target/wasm32-wasip2");
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../guests/target/wasm32-wasip2");
     let path = folder.join(format!("release/{guest}.wasm"));
     std::fs::read(&path).map_err(|error| {
         let path = path.display();

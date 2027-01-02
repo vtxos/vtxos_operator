@@ -25,8 +25,8 @@ You need:
 ```sh
 scripts/build-guests.sh
 cargo build
-cargo build --manifest-path enclave/Cargo.toml    # includes the whole runtime: slow the first time
-export PATH="$PWD/target/debug:$PWD/enclave/target/debug:$PATH"
+cargo build --manifest-path runtime-test/enclave/Cargo.toml    # includes the whole runtime: slow the first time
+export PATH="$PWD/target/debug:$PWD/runtime-test/enclave/target/debug:$PATH"
 ```
 
 `vtxos` is the user's wallet. It keeps its state in `./data` and starts one node for each folder.
@@ -369,7 +369,7 @@ one block, because this is regtest.
   `policy.rs`, transactions, checks and limits in `channel.rs`, raising fees in `bump.rs`, the two sides in `wallet.rs` and
   `ledger.rs`, and what they send each other in `messages.rs`.
 - `guests/operator`, `guests/settlement`: the two guests.
-- `crates/vtxos`: the command line, the wallet's connection to an enclave, the node container, the
+- `runtime-test/vtxos`: the command line, the wallet's connection to an enclave, the node container, the
   scenarios and the benchmarks.
-- `enclave`: `dev-enclave`, and the tests that need an enclave.
+- `runtime-test/enclave`: `dev-enclave`, and the tests that need an enclave.
 - `fixtures/channel.json`: the example channel, written by `vtxos fixture`.
