@@ -100,7 +100,7 @@ impl Ledger {
 
     /// Records the confirmed deposit, as the operator's own node reports it.
     pub fn fund(&mut self, deposit: OutPoint, output: &TxOut, height: u32) -> Result<(), Error> {
-        self.channel = self.channel.fund_output(deposit, output, height)?;
+        self.channel = self.channel.with_funding_output(deposit, output, height)?;
         Ok(())
     }
 

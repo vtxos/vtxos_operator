@@ -107,13 +107,19 @@ fn the_exit_block_follows_the_deposit_and_then_never_moves() {
     assert_eq!(boarding.exit_height(), Err(Error::NotFunded));
     let deposit = fixture::deposit(boarding.policy.script_pubkey());
     for (height, exit) in [(102, 131), (1_542, 1_571)] {
-        let funded = boarding.fund(&deposit, height).unwrap();
+        let funded = boarding.with_funding(&deposit, height).unwrap();
         assert_eq!(funded.exit_height(), Ok(exit));
         assert_eq!(funded.expiry_height(), Ok(exit - 1));
-        assert_eq!(funded.fund(&deposit, height), Err(Error::WrongFunding));
+        assert_eq!(
+            funded.with_funding(&deposit, height),
+            Err(Error::WrongFunding)
+        );
     }
     let stranger = fixture::deposit(script_of("A"));
-    assert_eq!(boarding.fund(&stranger, 102), Err(Error::WrongFunding));
+    assert_eq!(
+        boarding.with_funding(&stranger, 102),
+        Err(Error::WrongFunding)
+    );
 }
 
 // The example channel.

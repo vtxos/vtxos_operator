@@ -131,7 +131,7 @@ impl Wallet {
 
     /// Records the confirmed deposit, as the user's own node reports it.
     pub fn fund(&mut self, tx: &Transaction, height: u32) -> Result<(), Error> {
-        let channel = self.data.channel.fund(tx, height)?;
+        let channel = self.data.channel.with_funding(tx, height)?;
         self.data.update(|data| {
             data.recovery = Recovery::of(&channel);
             data.channel = channel;

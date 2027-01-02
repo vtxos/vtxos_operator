@@ -129,8 +129,9 @@ impl Channel {
         })
     }
 
-    /// Takes the confirmed transaction that pays this channel's script, and with it fixes H.
-    pub fn fund(&self, tx: &Transaction, height: u32) -> Result<Self, Error> {
+    /// This channel with the money that a confirmed transaction paid to its script, which fixes H.
+    /// It only records where the money is.
+    pub fn with_funding(&self, tx: &Transaction, height: u32) -> Result<Self, Error> {
         let script = self.policy.script_pubkey();
         let mut paying = (0..)
             .zip(&tx.output)
@@ -138,11 +139,11 @@ impl Channel {
         let (Some((vout, output)), None) = (paying.next(), paying.next()) else {
             return Err(Error::WrongFunding);
         };
-        self.fund_output(OutPoint::new(tx.compute_txid(), vout), output, height)
+        self.with_funding_output(OutPoint::new(tx.compute_txid(), vout), output, height)
     }
 
     /// The same, of one confirmed output.
-    pub fn fund_output(
+    pub fn with_funding_output(
         &self,
         outpoint: OutPoint,
         output: &TxOut,
@@ -537,7 +538,7 @@ impl Channel {
                 policy,
                 ..empty.clone()
             };
-            change.fund(spend, height).ok()
+            change.with_funding(spend, height).ok()
         });
         if how == Spend::Unknown && successor.is_none() {
             // There is change somewhere that this side cannot place. Keep the old record.
