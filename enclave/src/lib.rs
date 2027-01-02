@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bitcoin::hex::DisplayHex;
-use channel::fixture::{example_agreement, SEEDS};
+use channel::fixture::{example_agreement, fee_key, SEEDS};
 use channel::own_key;
 use enclave_runtime::env::with_settings_section;
 use enclave_runtime::serve::egress::admit_dev_host;
@@ -46,8 +46,10 @@ pub async fn start(
         ("RELEASE", release),
         ("TERMS", &json!(example_agreement()).to_string()),
         ("NODE_URL", node_url),
+        ("MAX_BUMP_SATS", "20000"),
         // Secrets in a deployment. There is no KMS here to keep them.
         ("NODE_AUTH", LOGIN),
+        ("FEE_KEY", &fee_key().display_secret().to_string()),
         (
             "RECEIPT_KEY",
             &own_key(SEEDS[1]).display_secret().to_string(),

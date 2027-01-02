@@ -96,7 +96,7 @@ fn a_user_pays_and_stays_away_and_then_leaves_without_an_operator() {
     for payment in ["pay A 20000", "pay B 10000", "pay C 10000", "pay A 5000"] {
         shell.ok(payment);
     }
-    let known = ["S4", "A   25,000", "change      54,000", "266 vB", "agrees"];
+    let known = ["S4", "A   25,000", "change      53,760", "279 vB", "agrees"];
     shell.shows("status", &known);
 
     // Six blocks before the last safe one, the operator settles of its own accord.
@@ -107,14 +107,14 @@ fn a_user_pays_and_stays_away_and_then_leaves_without_an_operator() {
         shell.ok("status").contains("settling with")
     });
     shell.ok("mine 1");
-    shell.shows("status", &["block 125: settled S4", "value         54,000"]);
+    shell.shows("status", &["block 125: settled S4", "value         53,760"]);
 
     shell.stop_the_enclave();
     shell.refused("pay A 1000", "connect");
     shell.shows("status", &["no answer"]);
     shell.refused("recover", "vtxos mine 5");
     shell.ok("mine 5");
-    shell.shows("recover", &["block 131", "recovered 53,500 sats"]);
+    shell.shows("recover", &["block 131", "recovered 53,260 sats"]);
     shell.refused("recover", "NotFunded");
     shell.ok("down");
     shell.refused("status", "vtxos up");
@@ -134,10 +134,10 @@ fn what_else_the_commands_do() {
     shell.refused("pay A -5", "invalid digit");
     shell.refused("pay D 1000", "UnknownService");
 
-    let settled = ["settled S1", "180 vB", "94,000 sats", "from block 131"];
+    let settled = ["settled S1", "193 vB", "93,760 sats", "from block 131"];
     shell.shows("settle", &settled);
     shell.ok("pay B 4000");
-    let renewed = ["settled S1", "89,000 sats", "from block 161"];
+    let renewed = ["settled S1", "88,520 sats", "from block 161"];
     shell.shows("renew 160", &renewed);
     shell.ok("pay C 2000");
     shell.shows("status", &["settle by     block 160", "S1", "agrees"]);

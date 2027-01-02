@@ -228,6 +228,19 @@ impl Node {
         self.text(&["getmempoolentry", &txid.to_string()]).is_ok()
     }
 
+    /// What the child of a transaction in the mempool pays, if it has one.
+    pub fn child_fee(&self, parent: Txid) -> Result<Option<u64>> {
+        let Ok(entry) = self.json(&["getmempoolentry", &parent.to_string()]) else {
+            return Ok(None);
+        };
+        let sats = |kind: &str| -> Result<u64> {
+            let fee = entry["fees"][kind].as_f64().ok_or("no fee")?;
+            Ok(Amount::from_btc(fee)?.to_sat())
+        };
+        let child = sats("descendant")? - sats("base")?;
+        Ok((child > 0).then_some(child))
+    }
+
     /// The confirmed transaction that spent an output, and its height.
     pub fn spender(&self, output: OutPoint) -> Result<Option<(Transaction, u32)>> {
         let outputs = json!([{ "txid": output.txid, "vout": output.vout }]).to_string();

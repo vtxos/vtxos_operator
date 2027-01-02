@@ -4,13 +4,14 @@
 //! agreed in the KV store, and signs the receipts. Once a minute it settles the channels that are
 //! running out of time, whether or not their users ever come back.
 //!
-//! Its settings are `TERMS`, the agreement it offers as JSON, and `NODE_URL`. Its secrets are
-//! `RECEIPT_KEY`, 32 bytes of hex, and `NODE_AUTH`, the node's `user:password`.
+//! Its settings are `TERMS`, the agreement it offers as JSON, `NODE_URL`, and `MAX_BUMP_SATS`, the
+//! most it may add to one settlement's fee. Its secrets are `RECEIPT_KEY` and `FEE_KEY`, each 32
+//! bytes of hex, and `NODE_AUTH`, the node's `user:password`.
 //!
 //! The runtime has one run of it at a time, so it can read, decide and write back with nothing
 //! happening in between.
 
-mod node;
+mod blockchain;
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -18,6 +19,7 @@ use std::time::{Duration, Instant};
 use bitcoin::secp256k1::schnorr::Signature;
 use bitcoin::secp256k1::{Keypair, XOnlyPublicKey, SECP256K1};
 use bitcoin::{OutPoint, Transaction};
+use channel::bump;
 use channel::policy::{Expiry, Policy};
 use channel::{Agreement, Error, Ledger, Open, Proposed, Receipt, Renewal, Request, Status};
 use enclave_wit::callee::wasi::keyvalue::store::{self, Bucket};
@@ -49,6 +51,26 @@ fn setting(name: &str) -> Result<String> {
 
 fn receipt_key() -> Result<Keypair> {
     Keypair::from_seckey_str(SECP256K1, &setting("RECEIPT_KEY")?).map_err(text)
+}
+
+/// What it takes to raise fees, as it is during one tick.
+struct Fees {
+    wallet: blockchain::FeeWallet,
+    most_sats: u64,
+    rate: u64,
+}
+
+fn fee_wallet() -> Result<blockchain::FeeWallet> {
+    let key = Keypair::from_seckey_str(SECP256K1, &setting("FEE_KEY")?);
+    Ok(blockchain::FeeWallet::new(key.map_err(text)?))
+}
+
+fn fees() -> Result<Fees> {
+    Ok(Fees {
+        wallet: fee_wallet()?,
+        most_sats: setting("MAX_BUMP_SATS")?.parse().map_err(text)?,
+        rate: blockchain::rate()?,
+    })
 }
 
 /// What every new channel is offered.
@@ -129,12 +151,12 @@ impl Account {
     /// there is no deposit, or the mempool has a transaction that spends it.
     fn catch_up(&mut self) -> Result<Option<u32>> {
         while let Some(funding) = self.ledger.channel().funding.clone() {
-            if let Some(found) = node::unspent(funding.outpoint)? {
+            if let Some(found) = blockchain::unspent(funding.outpoint)? {
                 let blocks = found.confirmations.checked_sub(1);
                 let blocks = blocks.ok_or("the deposit is no longer confirmed")?;
                 return Ok(Some(funding.height + blocks));
             }
-            let Some((spend, height)) = node::spender(funding.outpoint)? else {
+            let Some((spend, height)) = blockchain::spender(funding.outpoint)? else {
                 return Ok(None);
             };
             let report = self.ledger.confirm(&spend, height).map_err(text)?;
@@ -156,7 +178,7 @@ impl Account {
         if channel.funding.as_ref().map(|f| f.outpoint) == Some(deposit) {
             return Ok(());
         }
-        let found = node::unspent(deposit)?.filter(|found| found.confirmations > 0);
+        let found = blockchain::unspent(deposit)?.filter(|found| found.confirmations > 0);
         let found = found.ok_or("the node has no such output, confirmed and unspent")?;
         if found.coinbase {
             return Err("a block reward cannot be spent for 100 blocks".into());
@@ -199,10 +221,42 @@ impl Account {
     /// out, no payment may be accepted.
     fn end(&mut self, tx: &Transaction) -> Result<()> {
         self.save()?;
-        if let Err(error) = node::broadcast(tx) {
-            eprintln!("{}: not broadcast yet: {error}", self.user);
-        }
+        self.broadcast(tx);
         Ok(())
+    }
+
+    fn broadcast(&self, tx: &Transaction) {
+        if let Err(error) = blockchain::broadcast(tx) {
+            eprintln!("a settlement is not broadcast yet: {error}");
+        }
+    }
+
+    /// Adds a child that pays for the settlement, or a better one, if services are owed something,
+    /// the time to settle runs out, and what is in the mempool pays too little. It costs the
+    /// operator no more than the services would lose.
+    ///
+    /// The child is not stored. It owes nobody anything, and the node knows which one is waiting.
+    fn raise(&self, settlement: &Transaction, tip: u32, fees: &Fees) -> Result<()> {
+        let channel = self.ledger.channel();
+        let window = channel.agreement.limits.min_blocks_left;
+        let blocks_left = channel.expiry_height().map_err(text)?.saturating_sub(tip);
+        let most_sats = self.ledger.owed_sats().min(fees.most_sats);
+        if blocks_left > window || most_sats == 0 {
+            return Ok(());
+        }
+        let txid = settlement.compute_txid();
+        let waiting = blockchain::waiting(channel.funding().map_err(text)?.outpoint, txid)?;
+        let (own, vsize) = (channel.agreement.fee_sats, settlement.vsize() as u64);
+        let rate = bump::rate(fees.rate, blocks_left, window);
+        let Some(fee) = bump::fee(own, vsize, rate, waiting, most_sats) else {
+            return Ok(());
+        };
+        let coins = fees.wallet.coins(OutPoint::new(txid, 0))?;
+        let child = bump::child(settlement, &coins, &fee, &fees.wallet.key);
+        blockchain::submit(
+            settlement,
+            &child.ok_or("the fee wallet has no coin for it")?,
+        )
     }
 
     fn status(&self) -> Status {
@@ -241,17 +295,28 @@ fn open(user: &str, joint_key: XOnlyPublicKey, open: Open) -> Result<Account> {
     Ok(account)
 }
 
-/// Settles one channel if it is time to, or broadcasts again what is already settling it.
-fn settle(user: &str, looked_from: u32) -> Result<()> {
+/// Settles one channel if it is time to, or broadcasts again what is already settling it. It goes
+/// on while the mempool has something that spends the channel: that may be the settlement with too
+/// low a fee, or the user's refund.
+fn settle(user: &str, looked_from: u32, tip: u32, fees: &Result<Fees>) -> Result<()> {
     let mut account = Account::load(user)?.ok_or("there is no ledger")?;
-    let tip = account.catch_up()?;
-    match (tip, account.ledger.due()) {
-        (Some(tip), Some(due)) if due <= tip => {
+    account.catch_up()?;
+    match account.ledger.due() {
+        Some(due) if due <= tip => {
+            let stored = account.ledger.closing().is_some();
             let tx = account.ledger.close().map_err(text)?;
-            account.end(&tx)
+            match stored {
+                true => account.broadcast(&tx),
+                false => account.end(&tx)?,
+            }
+            let fees = fees.as_ref().map_err(String::clone);
+            if let Err(error) = fees.and_then(|fees| account.raise(&tx, tip, fees)) {
+                eprintln!("the fee of a settlement was not raised: {error}");
+            }
+            Ok(())
         }
         // A run that was cut short between its two writes left a height that is too early.
-        (_, due) if due != Some(looked_from) => look_at(user, due),
+        due if due != Some(looked_from) => look_at(user, due),
         _ => Ok(()),
     }
 }
@@ -297,20 +362,28 @@ impl Guest for Settlement {
 
     fn tick() -> Result<()> {
         let started = Instant::now();
+        // Before there is anything to settle, so that the node sees the coins arrive.
+        if let Err(error) = fee_wallet().and_then(|wallet| wallet.watch()) {
+            eprintln!("the fee wallet: {error}");
+        }
         let due: BTreeMap<String, u32> = read(DUE)?.unwrap_or_default();
         if due.is_empty() {
             return Ok(());
         }
-        let tip = node::height()?;
+        let tip = blockchain::height()?;
         let mut due: Vec<_> = due.into_iter().filter(|(_, from)| *from <= tip).collect();
         // The closest to running out first, and after them those that are already settling (0).
         due.sort_by_key(|(_, from)| (*from == 0, *from));
+        if due.is_empty() {
+            return Ok(());
+        }
+        let fees = fees();
         for (n, (user, from)) in due.iter().enumerate() {
             if started.elapsed() > TICK {
                 eprintln!("{} channels are left for the next tick", due.len() - n);
                 break;
             }
-            if let Err(error) = settle(user, *from) {
+            if let Err(error) = settle(user, *from, tip, &fees) {
                 eprintln!("{user}: not settled: {error}");
             }
         }

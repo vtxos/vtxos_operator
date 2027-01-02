@@ -1,6 +1,6 @@
 # Measured results
 
-Measured on 1 January 2027 with Bitcoin Core `/Satoshi:31.0.0/` on regtest
+Measured on 2 January 2027 with Bitcoin Core `/Satoshi:31.0.0/` on regtest
 (`btcpayserver/bitcoin@sha256:a753d6fe3d8051ff03015ec77f068d9698b85b9abe8864a783ed22a572c9dcce`)
 and Rust 1.98.0.
 
@@ -15,10 +15,12 @@ sizes the library predicts are the sizes Core reports.
 
 | State | Payment | Change | A | B | C | Fee | vB | sat/vB |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
-| S1 | A +20,000 | 79,000 | 20,000 | 0 | 0 | 1,000 | 180 | 5.56 |
-| S2 | B +10,000 | 69,000 | 20,000 | 10,000 | 0 | 1,000 | 223 | 4.48 |
-| S3 | C +10,000 | 59,000 | 20,000 | 10,000 | 10,000 | 1,000 | 266 | 3.76 |
-| S4 | A +5,000 | 54,000 | 25,000 | 10,000 | 10,000 | 1,000 | 266 | 3.76 |
+| S1 | A +20,000 | 78,760 | 20,000 | 0 | 0 | 1,000 | 193 | 5.18 |
+| S2 | B +10,000 | 68,760 | 20,000 | 10,000 | 0 | 1,000 | 236 | 4.24 |
+| S3 | C +10,000 | 58,760 | 20,000 | 10,000 | 10,000 | 1,000 | 279 | 3.58 |
+| S4 | A +5,000 | 53,760 | 25,000 | 10,000 | 10,000 | 1,000 | 279 | 3.58 |
+
+The anchor takes the other 240 sats.
 
 ## How a channel ends
 
@@ -26,13 +28,13 @@ Reproduce with `vtxos scenarios`. All but the last run make the four payments fi
 
 | Scenario | What spent the deposit | Earliest recovery block | User recovers | Service shortfall |
 |---|---|---:|---:|---|
-| Normal close | S4 in block 103 | 131 | 53,500 | none |
+| Normal close | S4 in block 103 | 131 | 53,260 | none |
 | Operator disappears | refund in block 131 | 131 | 99,500 | A 25,000, B 10,000, C 10,000 |
-| Late close | S4 in block 130 | 131 | 53,500 | none |
-| Stale close | S1 in block 103 | 131 | 78,500 | A 5,000, B 10,000, C 10,000 |
+| Late close | S4 in block 130 | 131 | 53,260 | none |
+| Stale close | S1 in block 103 | 131 | 78,260 | A 5,000, B 10,000, C 10,000 |
 | Competing spends, refund first | refund in block 131 | 131 | 99,500 | A 25,000, B 10,000, C 10,000 |
-| Competing spends, settlement first | S4 in block 131 | 131 | 53,500 | none |
-| Renewal to block 160 | S4 in block 103 | 161 | 53,500 | none |
+| Competing spends, settlement first | S4 in block 131 | 131 | 53,260 | none |
+| Renewal to block 160 | S4 in block 103 | 161 | 53,260 | none |
 | Deposit 1,440 blocks late | refund in block 1571 | 1571 | 99,500 | none |
 
 - **Every exit confirmed in the earliest block.** In five of the runs it was first tried one block
@@ -52,16 +54,16 @@ are read back from Core.
 
 | Run, 500 sats a payment | Payments | Outputs | vB | Fee | sat/vB | Stopped by |
 |---|---:|---:|---:|---:|---:|---|
-| 100 payments to one service | 100 | 2 | 180 | 1,000 | 5.56 | nothing |
-| One service, until refused | 197 | 2 | 180 | 1,000 | 5.56 | `Dust { sats: 0 }` |
-| New service each time, until refused | 20 | 21 | 997 | 1,000 | 1.00 | `FeerateTooLow { fee_sats: 1000, vsize: 1040 }` |
-| The same with a 5,000 sat fee | 43 | 44 | 1,986 | 5,000 | 2.52 | `TooLarge { vsize: 2029 }` |
-| 100 services, size and feerate limits lifted | 100 | 101 | 4,437 | 1,000 | 0.23 | nothing |
+| 100 payments to one service | 100 | 3 | 193 | 1,000 | 5.18 | nothing |
+| One service, until refused | 196 | 3 | 193 | 1,000 | 5.18 | `Dust { sats: 260 }` |
+| New service each time, until refused | 19 | 21 | 967 | 1,000 | 1.03 | `FeerateTooLow { fee_sats: 1000, vsize: 1010 }` |
+| The same with a 5,000 sat fee | 43 | 45 | 1,999 | 5,000 | 2.50 | `TooLarge { vsize: 2042 }` |
+| 100 services, size and feerate limits lifted | 100 | 102 | 4,450 | 1,000 | 0.22 | nothing |
 
-- **Paying the same service again costs no space.** The settlement is 180 vB after 1 payment and
-  after 197. That channel ends because the money runs out: payment 198 would leave no change.
-- **Each new service adds 43 vB.** A settlement to n services takes 137 + 43n vB.
-- **The fixed fee sets the number of services.** At 1,000 sats, the 21st service would push the fee
+- **Paying the same service again costs no space.** The settlement is 193 vB after 1 payment and
+  after 196. That channel ends because the money runs out: payment 197 would leave 260 sats in change.
+- **Each new service adds 43 vB.** A settlement to n services takes 150 + 43n vB.
+- **The fixed fee sets the number of services.** At 1,000 sats, the 20th service would push the fee
   below 1 sat/vB. At 5,000 sats the fee lasts longer, and the 44th service would exceed 2,000 vB.
 
 The block limit was tested too. With H six blocks away a payment was still accepted and settled in
@@ -69,13 +71,23 @@ time. One block later the next payment was refused with `TooCloseToExpiry { bloc
 
 ## When the signed fee is too low
 
-The node in this test relays nothing below 5 sat/vB, and S4 was signed at 3.76.
+The node in this test relays nothing below 5 sat/vB, and S4 was signed at 3.58.
 
 | Attempt | Bitcoin Core's answer |
 |---|---|
 | Broadcast S4 | refused: `min relay fee not met` |
 | Lower the change by 1,000 sats to raise the fee | refused: `Invalid Schnorr signature` |
-| Service A spends its output with a 2,000 sat fee, submitted together with S4 | both confirm in the next block |
+| Service A spends the anchor and a coin of its own, and pays 1,160 sats for both | both confirm in the next block |
+
+With both guests in the real runtime, miners in the next test take nothing below 8 sat/vB. The user is
+away, and the fee wallet has one coin:
+
+| Blocks left before H | What the settlement guest's child pays | Both together | |
+|---:|---:|---:|---|
+| 6 | 1,160 sats | 5 sat/vB | accepted, not mined |
+| 5 | 1,700 sats | 6.25 sat/vB | replaces the last one, not mined |
+| 4 | 2,240 sats | 7.5 sat/vB | the same, from a newer release of the guest |
+| 3 | 2,780 sats | 8.75 sat/vB | S4 confirms in block 128 |
 
 ## Payments a second
 
@@ -102,8 +114,8 @@ first few hundred of a channel.
 
 ## Tests
 
-All 61 pass. `cargo test` runs 52 of them: 33 for the rules without a node, and 19 against Bitcoin
-Core. `scripts/test-enclave.sh` runs the other 9, with both guests in the real runtime:
+All 71 pass. `cargo test` runs 59 of them: 38 for the rules without a node, and 21 against Bitcoin
+Core. `scripts/test-enclave.sh` runs the other 12, with both guests in the real runtime:
 
 | Test | What it shows |
 |---|---|
@@ -114,4 +126,7 @@ Core. `scripts/test-enclave.sh` runs the other 9, with both guests in the real r
 | Two users at once | Each has a channel of their own, and neither can pay from or claim the other's |
 | Renewal | Payments go on from the change, and the operator settles at the new height |
 | A refund that came first | The ledger names what each service is still owed |
+| Fees that rise | S4 is refused alone, and raised block by block until it confirms. The logs have neither the fee key nor the transaction |
+| An empty fee wallet | Every channel is still closed in the ledger, and each coin that arrives pays for one settlement |
+| A refund that waits | After H, S4 and its child push it out of the mempool |
 | The command line, twice | The README's walkthrough, and every other command, one process each |

@@ -4,13 +4,16 @@
 use std::io::{copy, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bitcoin::hashes::{sha256, Hash};
 use bitcoin::secp256k1::{Keypair, XOnlyPublicKey};
 use bitcoin::{OutPoint, Transaction, Txid};
-use channel::fixture::{amounts, example_agreement, TempDir, DELAY, DEPOSIT_SATS, PAYMENTS};
+use channel::bump;
+use channel::fixture::{
+    amounts, example_agreement, fee_key, TempDir, DELAY, DEPOSIT_SATS, PAYMENTS,
+};
 use channel::{own_key, Answer, Receipt, Request, Spend, Status, Wallet};
 use dev_enclave::target;
 use enclave_runtime::store::backend::memory::MemoryBackend;
@@ -68,7 +71,8 @@ impl Line {
         while let Ok(n @ 1..) = enclave.read(&mut chunk) {
             said.extend(&chunk[..n]);
             let asks = |method: &[u8]| said.windows(method.len()).any(|w| w == method);
-            if asks(b"sendrawtransaction") && self.loses_broadcasts.load(SeqCst) {
+            let broadcasts = asks(b"sendrawtransaction") || asks(b"submitpackage");
+            if broadcasts && self.loses_broadcasts.load(SeqCst) {
                 break;
             }
             if asks(b"getblockcount") {
@@ -94,8 +98,12 @@ struct World {
 
 impl World {
     fn new() -> Self {
+        Self::with(&[])
+    }
+
+    fn with(node_options: &[&str]) -> Self {
         let address = reachable_address().unwrap();
-        let node = Node::throwaway_at(Some(&address), &[]).unwrap();
+        let node = Node::throwaway_at(Some(&address), node_options).unwrap();
         node.mine(101).unwrap();
         let line = Arc::new(Line::default());
         Self {
@@ -126,6 +134,19 @@ impl World {
     fn let_it_tick(&self) {
         let enough = self.line.ticks.load(SeqCst) + 3;
         wait_until("it has ticked", || self.line.ticks.load(SeqCst) >= enough);
+    }
+
+    /// Gives the settlement guest a coin to raise fees with.
+    fn fee_coin(&self) {
+        let script = bump::script(&fee_key());
+        self.node.deposit(&script, 20_000).unwrap();
+    }
+
+    /// Waits for a child that pays this much for a settlement.
+    fn raised_to(&self, settlement: Txid, sats: u64) {
+        wait_until(&format!("a child pays {sats}"), || {
+            self.node.child_fee(settlement).unwrap() == Some(sats)
+        });
     }
 
     fn spender(&self, wallet: &Wallet) -> Option<(Transaction, u32)> {
@@ -283,9 +304,9 @@ fn a_channel_is_settled_without_its_user_by_the_next_release() {
     let (spend, height) = world.spender(&user.wallet).unwrap();
     assert_eq!(height, LAST_CALL + 1);
     let mut outputs: Vec<u64> = spend.output.iter().map(|o| o.value.to_sat()).collect();
-    assert_eq!(outputs.pop(), Some(54_000), "the change");
+    assert_eq!(outputs.pop(), Some(53_760), "the change");
     outputs.sort();
-    assert_eq!(outputs, [10_000, 10_000, 25_000]);
+    assert_eq!(outputs, [240, 10_000, 10_000, 25_000]);
 
     // The operator is gone for good, and the user leaves with the change, alone.
     world.stop(second);
@@ -297,7 +318,7 @@ fn a_channel_is_settled_without_its_user_by_the_next_release() {
     assert_eq!(early, Err("non-final".into()));
     world.node.mine(1).unwrap();
     assert_eq!(world.node.confirm(&exit).unwrap(), H + 1);
-    assert_eq!(exit.output[0].value.to_sat(), 53_500);
+    assert_eq!(exit.output[0].value.to_sat(), 53_260);
 }
 
 /// What a wallet could gain by, and is refused: keys, signatures and requests of its own making.
@@ -549,6 +570,175 @@ fn a_refund_that_came_first_is_written_down() {
         channel::policy::Expiry::Delay(50)
     );
     assert_eq!(status.reports.len(), 1);
+}
+
+// Fees that rise after the user signed.
+
+/// Nodes want 5 sat/vB to pass anything on, and miners 8 to take it. S4 pays less than 4.
+const BUSY: [&str; 2] = ["-minrelaytxfee=0.00005", "-blockmintxfee=0.00008"];
+
+/// S4 and its child are 432 vB, and S4 pays 1,000 sats itself.
+fn child_fee(rate: u64) -> u64 {
+    (rate * 432).div_ceil(1_000) - 1_000
+}
+
+/// The user is away, and nodes refuse what they signed. The operator pays the rest, and more with
+/// every block that leaves the settlement out, whichever release of it is running.
+#[test]
+fn a_settlement_is_raised_until_it_confirms() {
+    let logs = Logs::collect();
+    let world = World::with(&BUSY);
+    let first = world.enclave("1");
+    let mut user = User::boarded(&world, &first, "a user who pays before fees rise");
+    user.pay_all(102);
+    world.fee_coin();
+    let s4 = settlement(&user.wallet);
+    world.node.mine_to(LAST_CALL - 1).unwrap();
+    world.let_it_tick();
+    assert!(!world.node.holds(s4), "it is not time yet");
+
+    world.node.mine_to(LAST_CALL).unwrap();
+    world.raised_to(s4, child_fee(5_000));
+    world.let_it_tick();
+    world.raised_to(s4, child_fee(5_000));
+    // There is one coin, which every child spends again.
+    world.node.mine(1).unwrap();
+    world.raised_to(s4, child_fee(6_250));
+    world.stop(first);
+    world.node.mine(1).unwrap();
+    assert_eq!(world.spender(&user.wallet), None);
+    let second = world.enclave("2");
+    world.raised_to(s4, child_fee(7_500));
+    world.node.mine(1).unwrap();
+    world.raised_to(s4, child_fee(8_750));
+    world.node.mine(1).unwrap();
+    let (spend, height) = world.spender(&user.wallet).unwrap();
+    assert_eq!((spend.compute_txid(), height), (s4, LAST_CALL + 4));
+    let status = user.at(&second).remote.status().unwrap();
+    assert!(status.reports[0].shortfall.is_empty());
+
+    let logs = logs.text();
+    assert!(logs.contains("not broadcast yet"), "S4 alone was refused");
+    let key = fee_key().display_secret().to_string();
+    for secret in [key, s4.to_string()] {
+        let lines: Vec<_> = logs.lines().filter(|l| l.contains(&secret)).collect();
+        // What confirmed is reported, and that is not about the fee.
+        assert!(lines.iter().all(|l| l.contains("shortfall")), "{lines:?}");
+    }
+}
+
+/// Without coins nothing can be raised, and nothing else stops. Each coin that arrives pays for
+/// one settlement.
+#[test]
+fn an_empty_fee_wallet_holds_nobody_else_up() {
+    let world = World::with(&BUSY[..1]);
+    let enclave = world.enclave("1");
+    let mut users = ["one of two", "two of two"].map(|name| User::boarded(&world, &enclave, name));
+    for user in &mut users {
+        user.pay_all(103);
+    }
+    world.node.mine_to(LAST_CALL + 1).unwrap();
+    world.let_it_tick();
+    for user in &mut users {
+        let s4 = settlement(&user.wallet);
+        assert!(!world.node.holds(s4));
+        assert_eq!(user.remote.status().unwrap().closing, Some(s4));
+    }
+    world.fee_coin();
+    let count = || {
+        let held = users.iter().map(|user| settlement(&user.wallet));
+        held.filter(|s4| world.node.holds(*s4)).count()
+    };
+    wait_until("one is raised", || count() == 1);
+    world.let_it_tick();
+    assert_eq!(count(), 1, "the other one waits for a coin");
+    world.fee_coin();
+    // That block took the first, and its child left a coin for the next.
+    let settled = || {
+        let spent = users.iter().filter(|u| world.spender(&u.wallet).is_some());
+        spent.count() + count()
+    };
+    wait_until("both are raised", || settled() == 2);
+    world.node.mine(1).unwrap();
+    for user in &users {
+        let (spend, height) = world.spender(&user.wallet).unwrap();
+        assert_eq!(spend.compute_txid(), settlement(&user.wallet));
+        assert!(height <= H);
+    }
+}
+
+/// The enclave was off until it was too late, and the refund got to the mempool first.
+#[test]
+fn a_waiting_refund_is_outbid() {
+    let world = World::new();
+    let first = world.enclave("1");
+    let mut user = User::boarded(&world, &first, "a user who is quick");
+    user.pay_all(102);
+    world.fee_coin();
+    world.stop(first);
+    world.node.mine_to(H).unwrap();
+    let refund = user.wallet.refund(home(&user.wallet), 1_500).unwrap();
+    world.node.broadcast(&refund).unwrap();
+
+    let _second = world.enclave("1");
+    world.holds(settlement(&user.wallet));
+    assert!(!world.node.holds(refund.compute_txid()));
+}
+
+/// Everything the guests write to their logs from now on, in all tests.
+struct Logs(Arc<Mutex<Vec<u8>>>);
+
+impl Logs {
+    fn collect() -> Self {
+        struct To(Arc<Mutex<Vec<u8>>>);
+        impl Write for To {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let logs = Arc::new(Mutex::new(vec![]));
+        let to = logs.clone();
+        tracing_subscriber::fmt()
+            .with_writer(move || To(to.clone()))
+            .init();
+        Self(logs)
+    }
+
+    fn text(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+    }
+}
+
+/// Prints how long a settlement takes when it needs a child, for the README. It checks nothing:
+/// `scripts/test-enclave.sh --test enclave how_fast_settlements -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn how_fast_settlements_go() {
+    const USERS: u32 = 12;
+    let world = World::with(&BUSY[..1]);
+    (0..USERS).for_each(|_| world.fee_coin());
+    let first = world.enclave("1");
+    // Each wallet hangs up when it has paid: the runtime serves eight at once.
+    let settlements: Vec<Txid> = (0..USERS)
+        .map(|n| {
+            let mut user = User::boarded(&world, &first, &format!("one of many, {n}"));
+            user.pay_all(world.node.height().unwrap());
+            settlement(&user.wallet)
+        })
+        .collect();
+    world.stop(first);
+    world.node.mine(u32::from(DELAY)).unwrap();
+    let _second = world.enclave("1");
+    let started = Instant::now();
+    for settlement in settlements {
+        world.holds(settlement);
+    }
+    let each = started.elapsed().as_secs_f64() * 1_000.0 / f64::from(USERS);
+    println!("{each:.0} ms for each settlement with a child");
 }
 
 /// Prints the payments a second in RESULTS.md. It checks nothing, and wants the machine to itself:

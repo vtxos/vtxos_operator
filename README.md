@@ -60,8 +60,8 @@ state         S4
   service A   25,000 sats
   service B   10,000 sats
   service C   10,000 sats
-  change      54,000 sats
-  fee         1,000 sats for 266 vB
+  change      53,760 sats
+  fee         1,000 sats for 279 vB
 operator      agrees
 ```
 
@@ -79,7 +79,7 @@ The user leaves without it:
 
 ```sh
 vtxos mine 5              # up to block 130
-vtxos recover             # the user gets 53,500 sats in block 131
+vtxos recover             # the user gets 53,260 sats in block 131
 vtxos down && rm -r data
 ```
 
@@ -96,9 +96,9 @@ Other endings to try:
 ## Tests and benchmarks
 
 ```sh
-cargo test                                        # 52 tests, half a minute
+cargo test                                        # 59 tests, half a minute
 cargo test -p channel                             # the rules alone; needs no Docker
-scripts/test-enclave.sh                           # 9 more, with both guests in the real runtime
+scripts/test-enclave.sh                           # 12 more, with both guests in the real runtime
 vtxos scenarios                                   # the table of endings in RESULTS.md
 vtxos bench                                       # the table of sizes in RESULTS.md
 vtxos fixture | cmp - fixtures/channel.json       # the example channel is reproducible
@@ -157,8 +157,9 @@ The deposit's lock is relative, so it starts when the deposit confirms, however 
 change's lock is the height H itself, so no number of settlements moves the exit. The wallet saves
 H, the scripts and the control blocks, and refuses to open a file in which they do not match.
 
-Every settlement spends the deposit directly. It pays each service its running total in one output,
-sorted by script, and puts the user's change last. A newer settlement replaces an older one and never
+Every settlement spends the deposit directly. Its first output is an anchor of 240 sats that anyone can
+spend, with which the [fee can be raised](#the-signed-fee-can-become-too-low) later. Then it pays each
+service its running total in one output, sorted by script, and puts the user's change last. A newer settlement replaces an older one and never
 builds on it.
 
 ### One payment
@@ -189,7 +190,8 @@ The runtime wakes the settlement guest when the enclave starts and every minute 
 nobody signed in. When a channel owes a service something and six blocks or fewer are left before H:
 
 1. It stores the signed settlement and that the channel is closing. No payment is accepted after that.
-2. It broadcasts the settlement, and again every minute until it confirms.
+2. It broadcasts the settlement, and again every minute until it confirms. If the fee is too low by
+   then, it [pays the rest](#the-signed-fee-can-become-too-low).
 3. The change goes on as the next channel, with the same H.
 
 A new release of either guest finds the ledgers where the last one left them, and settles for users
@@ -203,7 +205,7 @@ Both sides check these limits before they sign. They are agreed before the depos
 |---|---:|---|
 | `min_feerate` | 1 sat/vB | the fixed fee would fall below this for the signed size |
 | `max_vsize` | 2,000 vB | the signed settlement would be larger |
-| `dust_sats` | 330 | any output, change included, would be smaller |
+| `dust_sats` | 330 | any output but the anchor, change included, would be smaller |
 | `min_blocks_left` | 6 | H is fewer than 6 blocks away |
 | `max_fee_sats` | 1,000 | (before the deposit) the operator asks for a higher fee |
 
@@ -229,10 +231,10 @@ transactions S1 to S4 and their receipts.
       "sequence": 4,
       "service": "A"
     },
-    "settlement_digest": "70afdaa9e1cda35a2e0d04d51a4c550384503e60227e19db363ccee6ab279a39",
-    "settlement_txid": "71db603496981f7e1c5d9e7b3856cb1931ca166d8015981a03010842ed2f1ba6"
+    "settlement_digest": "ac0aae94f049c4a4474f76937a26c65f44426fa1722324a2bf4fbdfe484403c1",
+    "settlement_txid": "38fd0ccb5f158ce24d97a4f06c619874a982148ad02f92c12924b73c230ef598"
   },
-  "signature": "a6903c661bad040a4191c794ff4d57172534fad2e3e1b45e8c6dba8cedcb256b523fb4e45476f1016c2e849ac88d2791a9fb3fb76499e09d82d9756e71ce1ee8"
+  "signature": "dd0587d0c1c0c65253b82d73208c29092b0ec876d595c6fe96ec093c2ada9c0d8111d479059c8e2be29fd7d4df1c0e854c48893edee229237d1e929a44642be5"
 }
 ```
 
@@ -248,15 +250,22 @@ How several guests are deployed is in the runtime's `docs/GUESTS.md`. What these
   ../enclave-runtime-services/tests/qemu/guest-env.py settlement.wasm \
       AEGIRA_GUEST_ID=settlement \
       TERMS="$(jq -c .agreement fixtures/channel.json)" \
-      NODE_URL=https://node.example/
+      NODE_URL=https://node.example/ \
+      MAX_BUMP_SATS=20000
   ```
 
-- **Two secrets** for the settlement guest: `RECEIPT_KEY`, 32 random bytes in hex, and `NODE_AUTH`,
-  the node's `user:password`. The terms name no receipt key of their own: the guest fills in the one
+- **Three secrets** for the settlement guest: `RECEIPT_KEY` and `FEE_KEY`, each 32 random bytes in hex,
+  and `NODE_AUTH`, the node's `user:password`. The terms name no receipt key of their own: the guest fills in the one
   that belongs to the secret.
 - **The KV store**, which a deployment has to turn on.
-- **A Bitcoin node** with `-txospenderindex=1`, at a public HTTPS address. The runtime lets guests
-  reach nothing else.
+- **A Bitcoin node**, version 31, with `-txospenderindex=1` and wallets enabled, at a public HTTPS
+  address. The runtime lets guests reach nothing else. The guest makes a wallet named `vtxos-fees-…` in
+  it, which watches the fee wallet's address and has no key.
+- **A few coins in the fee wallet**, each in an output of its own and at least as large as
+  `MAX_BUMP_SATS`. Start the enclave first, so that the node is watching. The address belongs to the key
+  `FEE_KEY`: whoever made that secret should work it out from there, with `getdescriptorinfo` and
+  `deriveaddresses` for `tr(<the public key>)`. If you move to another node, have it rescan the chain
+  for older coins with `rescanblockchain` on that wallet.
 
 ## What can go wrong
 
@@ -276,19 +285,33 @@ they trust, keeping the unsettled amount small, and having it settle often and w
 
 ### The signed fee can become too low
 
-A settlement's fee is whatever its outputs leave over, and the joint signature covers every output.
-Neither side can change the fee alone afterwards. If fees rise while the user is offline:
+A settlement's fee is fixed when the user signs: S4 pays 1,000 sats, which is 3.58 sat/vB. If nodes ask
+for more by the time it is broadcast, they refuse it. The anchor is there for that. A child that spends
+it can pay for both transactions, and the two are sent together:
 
-- Nodes refuse the settlement. S4 pays 3.76 sat/vB, and a node that asks for 5 answers
-  `min relay fee not met`.
-- A service can still get it confirmed by spending its own output at a higher fee and submitting both
-  transactions together. In the test, service A pays 2,000 sats and both confirm in the next block.
-- If no service does that, the settlement waits. From block H + 1 the user's exit competes with it,
-  at a fee the user chooses then. The user's money is safe. The services' is not.
+```text
+settlement ─┬─ anchor ──┐
+            ├─ A, B, C  ├──▶ child ──▶ the rest goes back to the fee wallet
+            └─ change   │
+fee wallet's coin ──────┘
+```
 
-This prototype has no other remedy, even with the user online, because the fee is fixed for the life
-of the channel. A real version should add a small output for raising the fee later. Until then, agree
-on a generous fee and settle early.
+The settlement guest adds such a child by itself when six blocks or fewer are left before H and a
+service is owed something. It aims for the rate that the node estimates for two blocks, and a quarter
+more for each block that goes by, and replaces a child that pays too little. After H it can push out a
+refund that is waiting, if that pays less.
+
+- **The operator pays for the child, up to a limit.** A child costs at most `MAX_BUMP_SATS`, and never
+  more than the services are owed. Without that, a user with many tiny channels could empty the fee
+  wallet. The user pays the 240 sats of the anchor.
+- **A settlement asked for earlier** with `settle` or `renew` waits for lower fees, until six blocks
+  are left.
+- **Each settlement needs a coin of its own** in the fee wallet, because the child may spend nothing
+  else that is unconfirmed. Keep as many coins there as may settle within a few blocks.
+- **With an empty fee wallet, or fees above the limit,** the settlement waits. From block H + 1 the
+  user's exit competes with it, and miners decide. The user's money is safe. The services' is not.
+- **Anyone can spend the anchor,** so a service can do all this itself. To spend its own payout before
+  the settlement confirms, it needs a version 3 transaction too.
 
 ### Threat model
 
@@ -296,7 +319,7 @@ on a generous fee and settle early.
 |---|---|---|
 | User | from block H + 1, take back everything that is not settled | broadcast a settlement, spend alone before H + 1, or touch another user's channel |
 | Whoever runs the enclave's host | switch it off, delete its stored data or put older data back | read or alter that data, sign anything, or take the user's money |
-| Whoever runs the enclave's node | hide or invent deposits and blocks, and hold settlements back | take the user's money |
+| Whoever runs the enclave's node | hide or invent deposits and blocks, hold settlements back, and have the fee wallet pay miners up to its limits | take the user's money, or the fee wallet's |
 | Whoever releases the guests | all that an operator can: refuse payments, disappear, or settle any state the user signed, receipt or not | take the user's money, pay a script outside the registry, change the fee, or move the exit |
 | Service | prove what the operator owes it | make anyone settle |
 | Thief with the wallet's `data` folder | pay registered services, and take the rest from block H + 1 | spend elsewhere before then |
@@ -323,8 +346,11 @@ one block, because this is regtest.
   and reports `LostChange`.
 - **Scope.** One channel for each user, and one deposit for each address. A second deposit to the same
   address is not tracked.
-- **Load.** The settlement guest serves one call at a time and settles roughly a hundred channels a
-  minute, so more than that should not fall due together.
+- **Load.** The settlement guest serves one call at a time. A settlement with a child took 63 ms with a
+  node on the same machine, which is some 120 channels a minute. Each child takes several questions to
+  the node, so a distant one makes it fewer. No more than that should fall due together.
+- **Connections.** The runtime serves eight calls at once, and a wallet that keeps one open without
+  paying holds its place for up to five minutes.
 - **Privacy.** Payout and change scripts are reused, so anyone can link a channel's settlements.
 
 ## Changes from the task brief
@@ -340,7 +366,7 @@ one block, because this is regtest.
 ## Layout
 
 - `crates/channel`: the rules, with no access to a chain, a network or the joint key. Scripts are in
-  `policy.rs`, transactions, checks and limits in `channel.rs`, the two sides in `wallet.rs` and
+  `policy.rs`, transactions, checks and limits in `channel.rs`, raising fees in `bump.rs`, the two sides in `wallet.rs` and
   `ledger.rs`, and what they send each other in `messages.rs`.
 - `guests/operator`, `guests/settlement`: the two guests.
 - `crates/vtxos`: the command line, the wallet's connection to an enclave, the node container, the

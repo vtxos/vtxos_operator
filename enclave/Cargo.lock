@@ -1615,6 +1615,7 @@ dependencies = [
  "enclave-runtime",
  "serde_json",
  "tokio",
+ "tracing-subscriber",
  "vtxos",
  "vtxos-client",
 ]

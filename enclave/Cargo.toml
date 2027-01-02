@@ -18,6 +18,7 @@ tokio = { version = "1", features = ["rt-multi-thread"] }
 vtxos = { path = "../crates/vtxos" }
 
 [dev-dependencies]
+tracing-subscriber = "0.3"
 vtxos-client = { path = "../../enclave-runtime-services/clients/react-native/rust/vtxos-client" }
 
 # Compiling the guests takes the runtime a minute without this, each time an enclave starts.
