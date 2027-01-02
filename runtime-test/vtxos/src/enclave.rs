@@ -136,7 +136,7 @@ impl Remote {
         call.next()
     }
 
-    /// Opens one of the operator guest's methods.
+    /// Opens one of the offchain guest's methods.
     pub fn call(&mut self, method: &str) -> Result<Call<'_>> {
         let stream = self.runtime.block_on(self.session.stream(&path(method)))?;
         Ok(Call {

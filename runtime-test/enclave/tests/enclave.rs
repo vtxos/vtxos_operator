@@ -1,4 +1,4 @@
-//! The operator and settlement guests in the real runtime, with a wallet that signs in to them and
+//! The offchain and settlement guests in the real runtime, with a wallet that signs in to them and
 //! a Bitcoin node they reach over HTTP. Run it with `scripts/test-enclave.sh`.
 
 use std::io::{copy, Read, Write};

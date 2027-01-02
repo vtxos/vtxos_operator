@@ -1,5 +1,5 @@
 [package]
-name = "operator"
+name = "offchain"
 description = "The guest that wallets talk to, and that signs for the operator"
 version = "0.1.0"
 edition = "2021"

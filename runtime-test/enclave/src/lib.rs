@@ -56,7 +56,7 @@ pub async fn start(
         ),
     ];
     let settlement = with_settings_section(&built("settlement")?, &settings);
-    let enclave = Enclave::builder(built("operator")?)
+    let enclave = Enclave::builder(built("offchain")?)
         .guest(Guest::new(settlement)?)
         .key_value(Arc::new(bucket.clone()))
         .tick_every(tick_every);

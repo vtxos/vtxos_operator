@@ -1,7 +1,7 @@
 # The two guests. A workspace of their own, because they are built for wasm32-wasip2 only. Build
 # both with scripts/build-guests.sh.
 [workspace]
-members = ["operator", "settlement"]
+members = ["offchain", "settlement"]
 resolver = "2"
 
 [workspace.dependencies]

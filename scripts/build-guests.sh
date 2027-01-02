@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the operator and settlement guests to guests/target/wasm32-wasip2/release/.
+# Builds the offchain and settlement guests to guests/target/wasm32-wasip2/release/.
 #
 # Both verify signatures with Bitcoin Core's C library, and compiling that for WebAssembly takes
 # wasi-sdk: in $WASI_SDK or ~/wasi-sdk, where scripts/wasi-sdk.sh of the runtime's repository puts

@@ -1,4 +1,4 @@
-//! The operator guest: what a wallet talks to.
+//! The offchain guest: what a wallet talks to.
 //!
 //! It tells the settlement guest whose joint key this is, and adds the operator's half to the
 //! signatures on what that guest proposes. It stores nothing and has no settings or secrets: the
@@ -154,9 +154,9 @@ impl Call {
     }
 }
 
-struct Operator;
+struct Offchain;
 
-impl Guest for Operator {
+impl Guest for Offchain {
     async fn call(
         method: String,
         requests: StreamReader<Vec<u8>>,
@@ -180,12 +180,12 @@ impl Guest for Operator {
 }
 
 /// The world's other export. This guest starts no background task, so nothing calls it.
-impl enclave_wit::Guest for Operator {
+impl enclave_wit::Guest for Offchain {
     fn run_task(_: String, _: Vec<u8>) -> std::result::Result<Vec<u8>, String> {
         Err("this guest starts no tasks".into())
     }
 }
 
-enclave_wit::export!(Operator);
+enclave_wit::export!(Offchain);
 
 fn main() {}

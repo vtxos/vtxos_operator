@@ -115,14 +115,14 @@ machine the address 192.168.127.254.
 ### Where things run
 
 ```text
-wallet ───TLS──▶ operator guest ───call──▶ settlement guest ───HTTP──▶ Bitcoin node
+wallet ───TLS──▶ offchain guest ───call──▶ settlement guest ───HTTP──▶ Bitcoin node
                  └──────────────── enclave ───────────────┘
 ```
 
 | | Keeps | Does |
 |---|---|---|
 | Wallet | the user's key, and half of the joint key | checks every settlement before it signs |
-| Operator guest | nothing | talks to the wallet, and has the runtime sign with the other half |
+| Offchain guest | nothing | talks to the wallet, and has the runtime sign with the other half |
 | Settlement guest | every user's ledger, in the runtime's KV store | checks requests, signs receipts, settles |
 | Bitcoin node | the chain | tells the settlement guest what confirmed, and broadcasts for it |
 
@@ -164,18 +164,18 @@ builds on it.
 
 ### One payment
 
-1. **Wallet → operator guest:** a request with the channel, registry version, next sequence number,
+1. **Wallet → offchain guest:** a request with the channel, registry version, next sequence number,
    request ID, service and amount.
-2. **Operator guest → settlement guest:** the same. The settlement guest checks the limits, the
+2. **Offchain guest → settlement guest:** the same. The settlement guest checks the limits, the
    chain's height and that nothing has spent the deposit, and answers with the unsigned settlement.
-3. **Operator guest → wallet:** that settlement and a one-time FROST commitment.
-4. **Wallet → operator guest:** the wallet builds the settlement again from its own records and
+3. **Offchain guest → wallet:** that settlement and a one-time FROST commitment.
+4. **Wallet → offchain guest:** the wallet builds the settlement again from its own records and
    refuses any difference. It signs its half with `SIGHASH_DEFAULT`, saves that it did, and only then
    sends it.
-5. **Operator guest → settlement guest:** the completed signature. The settlement guest builds the
+5. **Offchain guest → settlement guest:** the completed signature. The settlement guest builds the
    transaction once more from its own ledger, verifies the signature on it, stores both the state and
    the signature, and only then signs a receipt.
-6. **Operator guest → wallet:** the receipt.
+6. **Offchain guest → wallet:** the receipt.
 
 The wallet is never sent the completed signature. With it, the user could broadcast an older state
 that pays the services less.
@@ -242,7 +242,7 @@ transactions S1 to S4 and their receipts.
 
 How several guests are deployed is in the runtime's `docs/GUESTS.md`. What these two need:
 
-- **Operator guest:** nothing. Its file goes up as `scripts/build-guests.sh` built it.
+- **Offchain guest:** nothing. Its file goes up as `scripts/build-guests.sh` built it.
 - **Settlement guest:** its settings, written into its file, where they are measured with its code:
 
   ```sh
@@ -368,7 +368,7 @@ one block, because this is regtest.
 - `crates/channel`: the rules, with no access to a chain, a network or the joint key. Scripts are in
   `policy.rs`, transactions, checks and limits in `channel.rs`, raising fees in `bump.rs`, the two sides in `wallet.rs` and
   `ledger.rs`, and what they send each other in `messages.rs`.
-- `guests/operator`, `guests/settlement`: the two guests.
+- `guests/offchain`, `guests/settlement`: the two guests.
 - `runtime-test/vtxos`: the command line, the wallet's connection to an enclave, the node container, the
   scenarios and the benchmarks.
 - `runtime-test/enclave`: `dev-enclave`, and the tests that need an enclave.

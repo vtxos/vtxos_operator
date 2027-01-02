@@ -144,7 +144,7 @@ pub struct Status {
     pub reports: Vec<Report>,
 }
 
-/// Settlement guest → operator guest: what a request still needs.
+/// Settlement guest → offchain guest: what a request still needs.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Proposed {

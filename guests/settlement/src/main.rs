@@ -1,6 +1,6 @@
 //! The settlement guest: every user's ledger, and the way to the chain.
 //!
-//! The operator guest calls it for the user who signed in. It checks what is asked, keeps what was
+//! The offchain guest calls it for the user who signed in. It checks what is asked, keeps what was
 //! agreed in the KV store, and signs the receipts. Once a minute it settles the channels that are
 //! running out of time, whether or not their users ever come back.
 //!
