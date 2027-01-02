@@ -130,9 +130,9 @@ impl Call {
                 let asked: Open = self.read().await?;
                 settlement("open", &(joint_key()?, asked))?
             }
-            "/vtxos.Channel/Fund" => {
+            "/vtxos.Channel/RecordFunding" => {
                 let deposit: OutPoint = self.read().await?;
-                settlement("fund", &deposit)?
+                settlement("record_funding", &deposit)?
             }
             "/vtxos.Channel/Pay" => {
                 while let Some(request) = self.next().await? {
@@ -142,7 +142,7 @@ impl Call {
             }
             "/vtxos.Channel/Renew" => {
                 let renewal: Renewal = self.read().await?;
-                let (tx, digest) = settlement("renew", &renewal)?;
+                let (tx, digest) = settlement("propose_renewal", &renewal)?;
                 let signature = self.sign(tx, digest).await?;
                 settlement("accept_renewal", &(renewal, signature))?
             }

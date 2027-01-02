@@ -36,8 +36,8 @@ pub struct Ledger {
     /// The signed transaction that ends the channel. It is stored before anyone broadcasts it,
     /// and no payment is accepted after that.
     closing: Option<Transaction>,
-    /// The later exit block of a renewal that may have been broadcast.
-    renewal: Option<u32>,
+    /// The later H of a renewal that may have been broadcast.
+    renewed_expiry_height: Option<u32>,
     reports: Vec<Report>,
 }
 
@@ -49,7 +49,7 @@ impl Ledger {
             signature: None,
             obligations: vec![],
             closing: None,
-            renewal: None,
+            renewed_expiry_height: None,
             reports: vec![],
         })
     }
@@ -99,7 +99,12 @@ impl Ledger {
     }
 
     /// Records the confirmed deposit, as the operator's own node reports it.
-    pub fn fund(&mut self, deposit: OutPoint, output: &TxOut, height: u32) -> Result<(), Error> {
+    pub fn record_funding(
+        &mut self,
+        deposit: OutPoint,
+        output: &TxOut,
+        height: u32,
+    ) -> Result<(), Error> {
         self.channel = self.channel.with_funding_output(deposit, output, height)?;
         Ok(())
     }
@@ -178,10 +183,10 @@ impl Ledger {
         renewal: &Renewal,
         tip: u32,
     ) -> Result<(Transaction, TapSighash), Error> {
-        if self.closing.is_some() && self.renewal != Some(renewal.expiry_height) {
+        if self.closing.is_some() && self.renewed_expiry_height != Some(renewal.expiry_height) {
             return Err(Error::Closing);
         }
-        let tx = self.channel.renewed(&self.state, renewal, tip)?;
+        let tx = self.channel.renewal_settlement(&self.state, renewal, tip)?;
         let digest = self.channel.joint_digest(&tx)?;
         Ok((tx, digest))
     }
@@ -197,13 +202,13 @@ impl Ledger {
         self.verify(&tx, signature)?;
         let tx = self.channel.complete(tx, signature);
         self.closing = Some(tx.clone());
-        self.renewal = Some(renewal.expiry_height);
+        self.renewed_expiry_height = Some(renewal.expiry_height);
         Ok(tx)
     }
 
     /// Records a confirmed spend, flags what services are still owed, and carries on with the
     /// change if there is any.
-    pub fn confirm(&mut self, spend: &Transaction, height: u32) -> Result<Report, Error> {
+    pub fn record_spend(&mut self, spend: &Transaction, height: u32) -> Result<Report, Error> {
         let (ended, txid) = (self.channel.funding()?.outpoint, spend.compute_txid());
         // The state this transaction settles, or the last one if it settles none.
         let mut state = State::default();
@@ -216,7 +221,7 @@ impl Ledger {
             }
         }
         let mut heights = vec![self.channel.expiry_height()?];
-        heights.extend(self.renewal);
+        heights.extend(self.renewed_expiry_height);
         let (report, channel) =
             (self.channel).reconcile(&self.state, &[state], &heights, spend, height)?;
         self.channel = channel;
@@ -225,7 +230,7 @@ impl Ledger {
         let forgotten = self.obligations.len().saturating_sub(MAX_PAYMENTS);
         self.obligations.drain(..forgotten);
         self.closing = None;
-        self.renewal = None;
+        self.renewed_expiry_height = None;
         self.reports.push(report.clone());
         let forgotten = self.reports.len().saturating_sub(MAX_REPORTS);
         self.reports.drain(..forgotten);

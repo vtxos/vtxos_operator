@@ -167,7 +167,7 @@ impl Channel {
     }
 
     /// Whether this receipt is for the output the channel now spends, not an earlier one.
-    pub fn issued(&self, receipt: &Receipt) -> bool {
+    pub fn owns_receipt(&self, receipt: &Receipt) -> bool {
         self.funding.as_ref().map(|f| f.outpoint) == Some(receipt.obligation.request.channel)
     }
 
@@ -273,7 +273,7 @@ impl Channel {
     }
 
     /// The settlement that moves the exit to a later block. It pays every service what it is owed.
-    pub fn renewed(
+    pub fn renewal_settlement(
         &self,
         state: &State,
         renewal: &Renewal,

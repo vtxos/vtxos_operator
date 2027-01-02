@@ -28,8 +28,8 @@ struct Data {
     accepted: Vec<Accepted>,
     /// Signed, with no receipt yet. The operator may settle it, so it counts as spent.
     pending: Option<Pending>,
-    /// The later exit block the user has agreed to, until a spend confirms.
-    renewal: Option<u32>,
+    /// The later H the user has agreed to, until a spend confirms.
+    renewed_expiry_height: Option<u32>,
     reports: Vec<Report>,
 }
 
@@ -81,7 +81,7 @@ impl Wallet {
             channel,
             accepted: vec![],
             pending: None,
-            renewal: None,
+            renewed_expiry_height: None,
             reports: vec![],
         };
         Ok(Self {
@@ -107,7 +107,7 @@ impl Wallet {
     /// The acknowledged states of the open channel, oldest first.
     fn history(&self) -> impl DoubleEndedIterator<Item = &State> {
         (self.data.accepted.iter())
-            .filter(|a| self.data.channel.issued(&a.receipt))
+            .filter(|a| self.data.channel.owns_receipt(&a.receipt))
             .map(|a| &a.state)
     }
 
@@ -130,7 +130,7 @@ impl Wallet {
     }
 
     /// Records the confirmed deposit, as the user's own node reports it.
-    pub fn fund(&mut self, tx: &Transaction, height: u32) -> Result<(), Error> {
+    pub fn record_funding(&mut self, tx: &Transaction, height: u32) -> Result<(), Error> {
         let channel = self.data.channel.with_funding(tx, height)?;
         self.data.update(|data| {
             data.recovery = Recovery::of(&channel);
@@ -152,7 +152,7 @@ impl Wallet {
         if let Some(pending) = self.pending() {
             return Err(Error::PaymentPending(pending.id.clone()));
         }
-        if self.data.renewal.is_some() {
+        if self.data.renewed_expiry_height.is_some() {
             return Err(Error::Closing);
         }
         Ok(Request {
@@ -204,12 +204,13 @@ impl Wallet {
         })
     }
 
-    /// The user agrees to a later exit block. Payments never come here.
-    pub fn authorize_renewal(&self, expiry_height: u32) -> Result<Renewal, Error> {
+    /// A renewal to ask the operator for. The user only agrees to it with [`Self::sign_renewal`], and
+    /// payments never come here.
+    pub fn renewal_request(&self, expiry_height: u32) -> Result<Renewal, Error> {
         if let Some(pending) = self.pending() {
             return Err(Error::PaymentPending(pending.id.clone()));
         }
-        if (self.data.renewal).is_some_and(|agreed| agreed != expiry_height) {
+        if (self.data.renewed_expiry_height).is_some_and(|agreed| agreed != expiry_height) {
             return Err(Error::Closing);
         }
         Ok(Renewal {
@@ -227,13 +228,13 @@ impl Wallet {
         tip: u32,
         half: impl FnOnce(TapSighash) -> Result<T, E>,
     ) -> Result<T, E> {
-        self.authorize_renewal(renewal.expiry_height)?;
+        self.renewal_request(renewal.expiry_height)?;
         let (channel, state) = (&self.data.channel, self.state());
-        let expected = channel.renewed(&state, renewal, tip)?;
+        let expected = channel.renewal_settlement(&state, renewal, tip)?;
         channel.verify(tx, &expected, &state, &state)?;
         let half = half(channel.joint_digest(&expected)?)?;
         self.data
-            .update(|data| data.renewal = Some(renewal.expiry_height))?;
+            .update(|data| data.renewed_expiry_height = Some(renewal.expiry_height))?;
         Ok(half)
     }
 
@@ -244,19 +245,19 @@ impl Wallet {
     }
 
     /// Records a confirmed spend of the channel, and carries on with the change if there is any.
-    pub fn confirm(&mut self, spend: &Transaction, height: u32) -> Result<Report, Error> {
+    pub fn record_spend(&mut self, spend: &Transaction, height: u32) -> Result<Report, Error> {
         let data = &*self.data;
         let pending = data.pending.iter().map(|p| &p.state);
         let known: Vec<State> = self.history().chain(pending).cloned().collect();
         let mut heights = vec![data.channel.expiry_height()?];
-        heights.extend(data.renewal);
+        heights.extend(data.renewed_expiry_height);
         let (report, channel) =
             (data.channel).reconcile(&self.state(), &known, &heights, spend, height)?;
         self.data.update(|data| {
             data.recovery = Recovery::of(&channel);
             data.channel = channel;
             data.pending = None;
-            data.renewal = None;
+            data.renewed_expiry_height = None;
             data.reports.push(report.clone());
         })?;
         Ok(report)

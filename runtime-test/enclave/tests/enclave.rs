@@ -202,8 +202,8 @@ impl User {
         let mut user = Self::new(enclave, name);
         let script = user.wallet.channel().policy.script_pubkey();
         let (deposit, height) = world.node.deposit(&script, DEPOSIT_SATS).unwrap();
-        user.wallet.fund(&deposit, height).unwrap();
-        let status = user.remote.fund(user.deposit()).unwrap();
+        user.wallet.record_funding(&deposit, height).unwrap();
+        let status = user.remote.record_funding(user.deposit()).unwrap();
         assert_eq!(status.channel, *user.wallet.channel());
         user
     }
@@ -306,7 +306,7 @@ fn a_channel_is_settled_without_its_user_by_the_next_release() {
 
     // The operator is gone for good, and the user leaves with the change, alone.
     world.stop(second);
-    let report = user.wallet.confirm(&spend, height).unwrap();
+    let report = user.wallet.record_spend(&spend, height).unwrap();
     assert_eq!(report.spend, Spend::Settled(4));
     world.node.mine_to(H - 1).unwrap();
     let exit = user.wallet.exit(home(&user.wallet), 500).unwrap();
@@ -335,7 +335,7 @@ fn a_wallet_cannot_bend_the_rules() {
     let policy = call.next::<Status>().unwrap().channel.policy;
     drop(call);
     assert_eq!((policy.user_key, policy.joint_key), (own, joint));
-    let (code, why) = failure(mallory.remote.fund(OutPoint::null()));
+    let (code, why) = failure(mallory.remote.record_funding(OutPoint::null()));
     assert_eq!(code, FAILED_PRECONDITION, "{why}");
 
     let mut user = User::boarded(&world, &enclave, "an honest user");
@@ -484,7 +484,7 @@ fn two_users_do_not_meet() {
     let refused = failure(bob.ask(&json!(request)));
     assert_eq!(refused, (FAILED_PRECONDITION, "WrongChannel".into()));
     assert_eq!(
-        failure(bob.remote.fund(alice.deposit())).0,
+        failure(bob.remote.record_funding(alice.deposit())).0,
         FAILED_PRECONDITION
     );
 
@@ -494,7 +494,7 @@ fn two_users_do_not_meet() {
     world.node.mine_to(LAST_CALL).unwrap();
     world.holds(settlement(&alice.wallet));
     let (spend, height) = world.spender(&bob.wallet).unwrap();
-    bob.wallet.confirm(&spend, height).unwrap();
+    bob.wallet.record_spend(&spend, height).unwrap();
     assert_eq!(bob.remote.status().unwrap().channel, *bob.wallet.channel());
 }
 
@@ -510,7 +510,7 @@ fn a_renewed_channel_goes_on() {
     world.node.mine(1).unwrap();
     let (spend, height) = world.spender(&user.wallet).unwrap();
     assert_eq!(Some(spend.compute_txid()), status.closing);
-    user.wallet.confirm(&spend, height).unwrap();
+    user.wallet.record_spend(&spend, height).unwrap();
     assert_eq!(user.wallet.channel().exit_height(), Ok(161));
 
     // The next release goes on with it, and with the receipts of the channel before.

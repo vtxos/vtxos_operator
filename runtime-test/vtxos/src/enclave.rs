@@ -105,8 +105,8 @@ impl Remote {
     }
 
     /// Tells the operator of the deposit, which its own node has to have confirmed.
-    pub fn fund(&mut self, deposit: OutPoint) -> Result<Status> {
-        self.ask("Fund", &deposit)
+    pub fn record_funding(&mut self, deposit: OutPoint) -> Result<Status> {
+        self.ask("RecordFunding", &deposit)
     }
 
     /// Asks for the last state to be settled now.
@@ -125,7 +125,7 @@ impl Remote {
 
     /// Moves the exit to a later block. The operator broadcasts the transaction that does it.
     pub fn renew(&mut self, wallet: &mut Wallet, expiry_height: u32, tip: u32) -> Result<Status> {
-        let renewal = wallet.authorize_renewal(expiry_height)?;
+        let renewal = wallet.renewal_request(expiry_height)?;
         let call = self.call("Renew")?;
         call.send(&renewal)?;
         let Answer::Proposal(Proposal { tx, commitment }) = call.next()? else {

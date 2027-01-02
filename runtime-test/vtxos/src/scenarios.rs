@@ -117,7 +117,7 @@ impl World {
         node.mine(late)?;
         let script = wallet.channel().policy.script_pubkey();
         let (deposit, height) = node.deposit(&script, DEPOSIT_SATS)?;
-        fixture::fund(&mut wallet, &mut ledger, &deposit, height)?;
+        fixture::record_funding(&mut wallet, &mut ledger, &deposit, height)?;
         Ok(Self {
             node,
             wallet,
@@ -146,9 +146,9 @@ impl World {
 
     /// Tells both sides what confirmed. Each works out on its own what it means.
     pub fn reconcile(&mut self, spend: &Transaction, height: u32) -> Result<Report> {
-        let report = self.ledger.confirm(spend, height)?;
+        let report = self.ledger.record_spend(spend, height)?;
         expect(
-            self.wallet.confirm(spend, height)? == report,
+            self.wallet.record_spend(spend, height)? == report,
             "both sides agree on what confirmed",
         )?;
         expect(
@@ -197,7 +197,7 @@ impl World {
         }
         let height = node.confirm(&exit)?;
         expect(height == exit_height, "the exit confirms on time")?;
-        let report = wallet.confirm(&exit, height)?;
+        let report = wallet.record_spend(&exit, height)?;
         Ok((height, exit.output[0].value.to_sat(), report))
     }
 

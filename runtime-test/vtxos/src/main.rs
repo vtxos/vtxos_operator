@@ -120,7 +120,7 @@ fn catch_up(node: &Node, wallet: &mut Wallet) -> Result<()> {
         let Some((spend, height)) = node.spender(funding.outpoint)? else {
             break;
         };
-        wallet.confirm(&spend, height)?;
+        wallet.record_spend(&spend, height)?;
     }
     Ok(())
 }
@@ -207,14 +207,18 @@ fn board(sats: u64) -> Result<()> {
     let (mut wallet, mut operator) = (wallet(&node)?, operator()?);
     if let Ok(funding) = wallet.channel().funding() {
         // The last try may have ended before the operator heard of it.
-        operator.fund(funding.outpoint)?;
+        operator.record_funding(funding.outpoint)?;
         return Err("this channel already has its deposit".into());
     }
     let script = wallet.channel().policy.script_pubkey();
     let (deposit, height) = node.deposit(&script, sats)?;
-    wallet.fund(&deposit, height)?;
+    wallet.record_funding(&deposit, height)?;
     let channel = wallet.channel();
-    if operator.fund(channel.funding()?.outpoint)?.channel != *channel {
+    if operator
+        .record_funding(channel.funding()?.outpoint)?
+        .channel
+        != *channel
+    {
         return Err("the operator does not see the same deposit".into());
     }
     println!("deposit       {}", channel.funding()?.outpoint);
@@ -345,7 +349,7 @@ fn recover(fee_sats: u64) -> Result<()> {
         return Err(format!("too early: the next block is {next} and the first one that can hold this exit is {first}. Run `vtxos mine {wait}` first").into());
     }
     let height = node.confirm(&exit)?;
-    describe(&wallet.confirm(&exit, height)?);
+    describe(&wallet.record_spend(&exit, height)?);
     let (sats, home) = (exit.output[0].value.to_sat(), &exit.output[0].script_pubkey);
     let home = Address::from_script(home, Network::Regtest)?;
     println!("  recovered {} sats to {home}", thousands(sats));

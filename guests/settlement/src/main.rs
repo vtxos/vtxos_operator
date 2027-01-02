@@ -123,7 +123,7 @@ struct Account {
     /// When the stored ledger is due. [`DUE`] has that height, or an earlier one.
     due: Option<u32>,
     /// Replaces the ledger as it was read. Used up by the first time it is stored.
-    stored: Option<Cas>,
+    swap_handle: Option<Cas>,
 }
 
 impl Account {
@@ -133,7 +133,7 @@ impl Account {
             user: user.into(),
             due: ledger.due(),
             ledger,
-            stored: Some(cas),
+            swap_handle: Some(cas),
         }))
     }
 
@@ -145,7 +145,7 @@ impl Account {
         if sooner {
             look_at(&self.user, due)?;
         }
-        let cas = match self.stored.take() {
+        let cas = match self.swap_handle.take() {
             Some(cas) => cas,
             // A new ledger, or one that this run has stored before.
             None => read::<Ledger>(&format!("channel/{}", self.user))?.1,
@@ -170,7 +170,7 @@ impl Account {
             let Some((spend, height)) = blockchain::spender(funding.outpoint)? else {
                 return Ok(None);
             };
-            let report = self.ledger.confirm(&spend, height).map_err(text)?;
+            let report = self.ledger.record_spend(&spend, height).map_err(text)?;
             self.save()?;
             eprintln!("{}: {}", self.user, json!(report));
         }
@@ -183,7 +183,7 @@ impl Account {
         tip.ok_or_else(|| "the channel has no deposit, or it is being spent".into())
     }
 
-    fn fund(&mut self, deposit: OutPoint) -> Result<()> {
+    fn record_funding(&mut self, deposit: OutPoint) -> Result<()> {
         self.catch_up()?;
         let channel = self.ledger.channel();
         if channel.funding.as_ref().map(|f| f.outpoint) == Some(deposit) {
@@ -194,9 +194,9 @@ impl Account {
         if found.coinbase {
             return Err("a block reward cannot be spent for 100 blocks".into());
         }
-        let funded = (self.ledger).fund(deposit, &found.output, found.height()?);
+        let funded = (self.ledger).record_funding(deposit, &found.output, found.height()?);
         funded.map_err(text)?;
-        self.store();
+        self.save_or_abort();
         Ok(())
     }
 
@@ -218,13 +218,13 @@ impl Account {
         let (key, tip) = (receipt_key()?, self.tip()?);
         let obligation = self.ledger.accept(request, signature, tip);
         let obligation = obligation.map_err(text)?;
-        self.store();
+        self.save_or_abort();
         Ok(Receipt::sign(obligation, &key))
     }
 
     /// Stores the ledger before anybody is told of what changed. If that fails nobody knows
     /// whether it is stored, and a guest that breaks off is what tells the caller just that.
-    fn store(&mut self) {
+    fn save_or_abort(&mut self) {
         self.save().expect("storing the ledger");
     }
 
@@ -300,10 +300,10 @@ fn open(user: &str, joint_key: XOnlyPublicKey, open: Open) -> Result<Account> {
             user: user.into(),
             ledger: Ledger::new(policy, agreement()?).map_err(text)?,
             due: None,
-            stored: None,
+            swap_handle: None,
         },
     };
-    account.store();
+    account.save_or_abort();
     Ok(account)
 }
 
@@ -315,9 +315,9 @@ fn settle(user: &str, looked_from: u32, tip: u32, fees: &Result<Fees>) -> Result
     account.catch_up()?;
     match account.ledger.due() {
         Some(due) if due <= tip => {
-            let stored = account.ledger.closing().is_some();
+            let already_closing = account.ledger.closing().is_some();
             let tx = account.ledger.close().map_err(text)?;
-            match stored {
+            match already_closing {
                 true => account.broadcast(&tx),
                 false => account.end(&tx)?,
             }
@@ -344,13 +344,13 @@ impl Guest for Settlement {
         let account = Account::load(&user)?;
         let mut account = account.ok_or("this user has no channel yet")?;
         match method.as_str() {
-            "fund" => account.fund(parse(&message)?)?,
+            "record_funding" => account.record_funding(parse(&message)?)?,
             "propose" => return answer(&account.propose(&parse(&message)?)?),
             "accept" => {
                 let (request, signature) = parse(&message)?;
                 return answer(&account.accept(&request, &signature)?);
             }
-            "renew" => {
+            "propose_renewal" => {
                 let (renewal, tip): (Renewal, _) = (parse(&message)?, account.tip()?);
                 let proposed = account.ledger.propose_renewal(&renewal, tip);
                 return answer(&proposed.map_err(text)?);

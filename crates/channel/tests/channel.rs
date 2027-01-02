@@ -78,7 +78,7 @@ fn the_leaves_are_the_agreed_scripts_and_the_control_blocks_prove_them() {
     pay(&mut wallet, &mut ledger, 1);
     let boarding = wallet.channel().clone();
     let close = ledger.close().unwrap();
-    wallet.confirm(&close, 103).unwrap();
+    wallet.record_spend(&close, 103).unwrap();
     let change = wallet.channel();
 
     let joint = format!("20{}ac", boarding.policy.joint_key);
@@ -692,7 +692,7 @@ fn a_full_ledger_still_fits_in_the_store() {
 
     let close = ledger.close().unwrap();
     let closed = json!(ledger);
-    let mut report = json!(ledger.confirm(&close, 103).unwrap());
+    let mut report = json!(ledger.record_spend(&close, 103).unwrap());
     report["shortfall"] = json!(owed);
     let mut full = closed.clone();
     full["reports"] = vec![report; MAX_REPORTS].into();
@@ -700,7 +700,7 @@ fn a_full_ledger_still_fits_in_the_store() {
     assert!(size < 384 << 10, "{size} bytes, and 384 KiB is the limit");
     // One more report, and the oldest is gone.
     let mut full: Ledger = serde_json::from_value(full).unwrap();
-    full.confirm(&close, 104).unwrap();
+    full.record_spend(&close, 104).unwrap();
     assert_eq!(full.reports().len(), MAX_REPORTS);
     assert_eq!(full.reports().last().unwrap().height, 104);
     let kept = json!(ledger)["obligations"].as_array().unwrap().clone();
@@ -807,7 +807,7 @@ fn a_payment_survives_a_crash_at_every_step() {
             let busy = Err(Error::PaymentPending("p1".into()));
             assert_eq!(wallet.request("p2", &script_of("B"), 1_000), busy);
             let busy = Err(Error::PaymentPending("p1".into()));
-            assert_eq!(wallet.authorize_renewal(H + 30), busy);
+            assert_eq!(wallet.renewal_request(H + 30), busy);
             if step == 2 {
                 // Nor does it sign another request for the same sequence.
                 let other = Request {
@@ -975,8 +975,8 @@ fn a_settlement_carries_on_as_a_new_channel_with_the_same_exit() {
         let latest = wallet.state().sequence;
         let close = ledger.close().unwrap();
         for report in [
-            wallet.confirm(&close, height).unwrap(),
-            ledger.confirm(&close, height).unwrap(),
+            wallet.record_spend(&close, height).unwrap(),
+            ledger.record_spend(&close, height).unwrap(),
         ] {
             assert_eq!(report.spend, Spend::Settled(latest));
             assert!(report.shortfall.is_empty());
@@ -1014,18 +1014,18 @@ fn reconciling_names_what_each_service_is_still_owed() {
     let mut left = ledger.clone();
 
     let unrelated = fixture::deposit(script_of("A"));
-    let refused = ledger.confirm(&unrelated, 131);
+    let refused = ledger.record_spend(&unrelated, 131);
     assert_eq!(refused, Err(Error::UnrelatedSpend));
 
-    let report = ledger.confirm(&stale, 110).unwrap();
+    let report = ledger.record_spend(&stale, 110).unwrap();
     assert_eq!((report.spend, report.latest), (Spend::Settled(1), 4));
     let short = fixture::amounts([("A", 5_000), ("B", 10_000), ("C", 10_000)]);
     assert_eq!(report.shortfall, short);
     let funding = ledger.channel().funding().unwrap();
     assert_eq!(funding.value_sats, 78_760);
-    assert_eq!(wallet.confirm(&stale, 110), Ok(report));
+    assert_eq!(wallet.record_spend(&stale, 110), Ok(report));
 
-    let report = left.confirm(&exited, 131).unwrap();
+    let report = left.record_spend(&exited, 131).unwrap();
     assert_eq!(report.spend, Spend::Exit);
     // This exit happens to pay B 1,000, which counts.
     let short = fixture::amounts([("A", 25_000), ("B", 9_000), ("C", 10_000)]);
@@ -1042,7 +1042,7 @@ fn an_unacknowledged_payment_can_still_be_settled() {
     let signature = wallet.sign(&request, &tx, TIP, fixture::sign).unwrap();
     ledger.accept(&request, &signature, TIP).unwrap();
     let close = ledger.close().unwrap();
-    let report = wallet.confirm(&close, 103).unwrap();
+    let report = wallet.record_spend(&close, 103).unwrap();
     assert_eq!((report.spend, report.latest), (Spend::Settled(2), 1));
     assert!(report.shortfall.is_empty());
     assert_eq!(wallet.pending(), None);
@@ -1059,7 +1059,7 @@ fn an_old_backup_still_finds_the_change() {
     let close = ledger.close().unwrap();
 
     let mut restored = Wallet::open(&backup).unwrap();
-    let report = restored.confirm(&close, 103).unwrap();
+    let report = restored.record_spend(&close, 103).unwrap();
     assert_eq!(report.spend, Spend::Unknown);
     let funding = restored.channel().funding().unwrap();
     assert_eq!(funding.value_sats, 68_760);
@@ -1078,7 +1078,7 @@ fn only_a_separate_authorization_moves_the_exit() {
         let refused = fixture::renew(&mut wallet, &mut ledger, height, TIP);
         assert_eq!(refused, Err(Error::BadExpiry), "{height}");
     }
-    let renewal = wallet.authorize_renewal(160).unwrap();
+    let renewal = wallet.renewal_request(160).unwrap();
     let (tx, _) = ledger.propose_renewal(&renewal, TIP).unwrap();
     let mut further = tx.clone();
     let mut policy = wallet.channel().policy.clone();
@@ -1104,7 +1104,7 @@ fn only_a_separate_authorization_moves_the_exit() {
         wallet.request("p5", &script_of("A"), 1_000),
         Err(Error::Closing)
     );
-    assert_eq!(wallet.authorize_renewal(170), Err(Error::Closing));
+    assert_eq!(wallet.renewal_request(170), Err(Error::Closing));
     let late = Request {
         channel: funding_of(&wallet),
         sequence: 5,
@@ -1117,8 +1117,8 @@ fn only_a_separate_authorization_moves_the_exit() {
     assert_eq!(wallet.channel().exit_height(), Ok(H + 1));
 
     for report in [
-        wallet.confirm(&close, 103).unwrap(),
-        ledger.confirm(&close, 103).unwrap(),
+        wallet.record_spend(&close, 103).unwrap(),
+        ledger.record_spend(&close, 103).unwrap(),
     ] {
         assert_eq!(report.spend, Spend::Settled(4));
         assert!(report.shortfall.is_empty());
@@ -1134,8 +1134,8 @@ fn a_channel_can_be_renewed_before_its_first_payment() {
     let (_dir, mut wallet, mut ledger) = example();
     let close = fixture::renew(&mut wallet, &mut ledger, 160, TIP).unwrap();
     for report in [
-        wallet.confirm(&close, 103).unwrap(),
-        ledger.confirm(&close, 103).unwrap(),
+        wallet.record_spend(&close, 103).unwrap(),
+        ledger.record_spend(&close, 103).unwrap(),
     ] {
         assert_eq!(report.spend, Spend::Settled(0));
     }
@@ -1154,7 +1154,7 @@ fn a_renewal_cut_short_can_be_asked_for_again() {
 
     let other = Renewal {
         expiry_height: 170,
-        ..wallet.authorize_renewal(160).unwrap()
+        ..wallet.renewal_request(160).unwrap()
     };
     assert_eq!(ledger.propose_renewal(&other, TIP), Err(Error::Closing));
 }
@@ -1163,7 +1163,7 @@ fn a_renewal_cut_short_can_be_asked_for_again() {
 fn a_renewal_cannot_overtake_a_settlement() {
     let (_dir, mut wallet, mut ledger) = example();
     pay(&mut wallet, &mut ledger, 1);
-    let renewal = wallet.authorize_renewal(160).unwrap();
+    let renewal = wallet.renewal_request(160).unwrap();
     let (tx, _) = ledger.propose_renewal(&renewal, TIP).unwrap();
     let signature = wallet.sign_renewal(&renewal, &tx, TIP, fixture::sign);
     let close = ledger.close().unwrap();
@@ -1172,7 +1172,7 @@ fn a_renewal_cannot_overtake_a_settlement() {
     assert_eq!(ledger.propose_renewal(&renewal, TIP), Err(Error::Closing));
 
     // The wallet agreed to block 160, but what confirmed kept the old exit.
-    let report = wallet.confirm(&close, 103).unwrap();
+    let report = wallet.record_spend(&close, 103).unwrap();
     assert_eq!(report.spend, Spend::Settled(1));
     assert_eq!(wallet.channel().exit_height(), Ok(H + 1));
 }
@@ -1187,7 +1187,7 @@ fn a_backup_from_before_a_renewal_says_it_lost_the_change() {
 
     let mut restored = Wallet::open(&backup).unwrap();
     let before = restored.channel().clone();
-    assert_eq!(restored.confirm(&close, 103), Err(Error::LostChange));
+    assert_eq!(restored.record_spend(&close, 103), Err(Error::LostChange));
     // It does not forget the channel, as it would if nothing were left.
     assert_eq!(*restored.channel(), before);
 }

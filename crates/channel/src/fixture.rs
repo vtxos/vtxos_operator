@@ -101,23 +101,23 @@ pub fn open(dir: &Path, delay: u16, agreement: Agreement) -> Result<(Wallet, Led
 }
 
 /// Tells both sides of the deposit.
-pub fn fund(
+pub fn record_funding(
     wallet: &mut Wallet,
     ledger: &mut Ledger,
     deposit: &Transaction,
     height: u32,
 ) -> Result<(), Error> {
-    wallet.fund(deposit, height)?;
+    wallet.record_funding(deposit, height)?;
     let outpoint = wallet.channel().funding()?.outpoint;
     let output = &deposit.output[outpoint.vout as usize];
-    ledger.fund(outpoint, output, height)
+    ledger.record_funding(outpoint, output, height)
 }
 
 /// The same, with a deposit in block 102.
 pub fn boarded(dir: &Path, agreement: Agreement) -> Result<(Wallet, Ledger), Error> {
     let (mut wallet, mut ledger) = open(dir, DELAY, agreement)?;
     let deposit = deposit(wallet.channel().policy.script_pubkey());
-    fund(&mut wallet, &mut ledger, &deposit, 102)?;
+    record_funding(&mut wallet, &mut ledger, &deposit, 102)?;
     Ok((wallet, ledger))
 }
 
@@ -152,7 +152,7 @@ pub fn renew(
     expiry_height: u32,
     tip: u32,
 ) -> Result<Transaction, Error> {
-    let renewal = wallet.authorize_renewal(expiry_height)?;
+    let renewal = wallet.renewal_request(expiry_height)?;
     let (tx, _) = ledger.propose_renewal(&renewal, tip)?;
     let signature = wallet.sign_renewal(&renewal, &tx, tip, sign)?;
     ledger.accept_renewal(&renewal, &signature, tip)
@@ -220,7 +220,7 @@ pub fn json() -> Result<Value, Error> {
         })
         .into();
     let s4 = channel.settlement(&wallet.state(), expiry_height)?;
-    wallet.confirm(&s4, 103)?;
+    wallet.record_spend(&s4, 103)?;
     let change = wallet.channel();
     assert_eq!(change_script, Some(change.policy.script_pubkey()));
 
