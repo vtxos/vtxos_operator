@@ -8,7 +8,7 @@ use bitcoin::transaction::Version;
 use bitcoin::{Amount, OutPoint, Sequence, Transaction, TxIn, TxOut, Witness};
 use channel::bump::{self, Coin, Waiting, CHILD_VSIZE};
 use channel::fixture::{self, amounts, DELAY, SEEDS};
-use channel::{own_key, Channel, Error};
+use channel::{own_key, Error};
 use vtxos::bench::{self, Row};
 use vtxos::scenarios::{home, Outcome, World, ALL};
 
@@ -25,7 +25,7 @@ fn ends(name: &str, confirmed: &str, exit_height: u32, sats: u64, short: &[(&str
         recovered_sats: sats,
         shortfall: short
             .iter()
-            .map(|(s, sats)| (s.to_string(), *sats))
+            .map(|(s, sats)| (fixture::service_script(s), *sats))
             .collect(),
     };
     assert_eq!(run().unwrap(), expected);
@@ -242,7 +242,7 @@ fn a_better_child_replaces_the_one_that_waits() {
     world.node.broadcast(&settlement).unwrap();
 
     // Service A spends its own output first, and that is the one child there can be.
-    let mut waiting = child_of(&channel, &settlement, "A", 2_000);
+    let mut waiting = child_of(&settlement, "A", 2_000);
     let mut paid = 2_000;
     world.node.broadcast(&waiting).unwrap();
     // The same coin again, and then another one.
@@ -296,8 +296,8 @@ fn a_refund_that_waits_is_outbid_unless_it_pays_more() {
 }
 
 /// Spends what a settlement paid a service, leaving a fee.
-fn child_of(channel: &Channel, parent: &Transaction, service: &str, fee: u64) -> Transaction {
-    let script = &channel.agreement.registry.payouts[service];
+fn child_of(parent: &Transaction, service: &str, fee: u64) -> Transaction {
+    let script = &fixture::service_script(service);
     let mut outputs = (0..).zip(&parent.output);
     let (vout, paid) = outputs.find(|(_, o)| o.script_pubkey == *script).unwrap();
     let mut child = Transaction {

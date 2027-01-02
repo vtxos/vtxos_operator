@@ -9,7 +9,9 @@ use bitcoin::secp256k1::{Keypair, Message, XOnlyPublicKey, SECP256K1};
 use bitcoin::sighash::{Prevouts, SighashCache, TapSighash, TapSighashType};
 use bitcoin::taproot::{LeafVersion, TapLeafHash};
 use bitcoin::transaction::Version;
-use bitcoin::{Amount, OutPoint, ScriptBuf, Sequence, Transaction, TxIn, TxOut, Txid, Witness};
+use bitcoin::{
+    Amount, OutPoint, Script, ScriptBuf, Sequence, Transaction, TxIn, TxOut, Txid, Witness,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::messages::{Obligation, Receipt, Renewal, Request};
@@ -19,13 +21,6 @@ use crate::Error;
 /// What goes to the anchor of every settlement: an output that anyone can spend, so that a child
 /// can pay a higher fee for both. It is the least that nodes relay.
 pub const ANCHOR_SATS: u64 = 240;
-
-/// The services a user can pay, each with one fixed payout script.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Registry {
-    pub version: u32,
-    pub payouts: BTreeMap<String, ScriptBuf>,
-}
 
 /// Where a channel stops taking payments. Both sides check every candidate against these.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,7 +51,6 @@ impl Default for Limits {
 /// What the operator offers and the wallet accepts before boarding. Fixed for the channel's life.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Agreement {
-    pub registry: Registry,
     /// What one settlement pays the miners.
     pub fee_sats: u64,
     pub limits: Limits,
@@ -64,16 +58,16 @@ pub struct Agreement {
     pub receipt_key: XOnlyPublicKey,
 }
 
-/// One off-chain state: everything paid so far, per service.
+/// One off-chain state: everything paid so far, by the script it goes to.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
     pub sequence: u64,
-    pub paid: BTreeMap<String, u64>,
+    pub paid: BTreeMap<ScriptBuf, u64>,
 }
 
 impl State {
-    pub fn paid_to(&self, service: &str) -> u64 {
-        self.paid.get(service).copied().unwrap_or(0)
+    pub fn paid_to(&self, script: &Script) -> u64 {
+        self.paid.get(script).copied().unwrap_or(0)
     }
 }
 
@@ -115,16 +109,11 @@ pub struct Report {
     /// The last accepted state. A settlement of anything older is stale.
     pub latest: u64,
     /// What services hold receipts for and this transaction did not pay them.
-    pub shortfall: BTreeMap<String, u64>,
+    pub shortfall: BTreeMap<ScriptBuf, u64>,
 }
 
 impl Channel {
     pub fn new(policy: Policy, agreement: Agreement) -> Result<Self, Error> {
-        let scripts: BTreeSet<_> = agreement.registry.payouts.values().collect();
-        let anchor = scripts.contains(&ScriptBuf::new_p2a());
-        if scripts.len() != agreement.registry.payouts.len() || anchor {
-            return Err(Error::DuplicateOutput);
-        }
         if agreement.fee_sats > agreement.limits.max_fee_sats {
             return Err(Error::FeeTooHigh {
                 fee_sats: agreement.fee_sats,
@@ -218,15 +207,12 @@ impl Channel {
             .checked_sub(self.agreement.fee_sats)
             .and_then(|sats| sats.checked_sub(ANCHOR_SATS))
             .ok_or(Error::InsufficientFunds)?;
-        let mut outputs = Vec::new();
-        for (service, sats) in &state.paid {
-            let script = self.agreement.registry.payouts.get(service);
-            let script = script.ok_or_else(|| Error::UnknownService(service.clone()))?;
+        let mut outputs = vec![output(ANCHOR_SATS, ScriptBuf::new_p2a())];
+        // The map is sorted by script already.
+        for (script, sats) in &state.paid {
             change = change.checked_sub(*sats).ok_or(Error::InsufficientFunds)?;
             outputs.push(output(*sats, script.clone()));
         }
-        outputs.sort_by(|a, b| a.script_pubkey.cmp(&b.script_pubkey));
-        outputs.insert(0, output(ANCHOR_SATS, ScriptBuf::new_p2a()));
         outputs.push(output(change, self.change(change_height).script_pubkey()));
 
         let scripts: BTreeSet<_> = outputs.iter().map(|o| &o.script_pubkey).collect();
@@ -252,12 +238,8 @@ impl Channel {
         request: &Request,
         tip: u32,
     ) -> Result<(State, Transaction), Error> {
-        let registry = &self.agreement.registry;
         if request.channel != self.funding()?.outpoint {
             return Err(Error::WrongChannel);
-        }
-        if request.registry_version != registry.version {
-            return Err(Error::WrongRegistry);
         }
         if request.sequence != state.sequence + 1 {
             return Err(Error::StaleSequence {
@@ -270,8 +252,10 @@ impl Channel {
         if !(1..=64).contains(&request.id.len()) || !printable {
             return Err(Error::BadRequestId);
         }
-        if !registry.payouts.contains_key(&request.service) {
-            return Err(Error::UnknownService(request.service.clone()));
+        // With any other, nodes might not relay the settlement, and nobody would be paid.
+        let to = &request.pay_to;
+        if !(to.is_p2tr() || to.is_p2wpkh() || to.is_p2wsh() || to.is_p2pkh() || to.is_p2sh()) {
+            return Err(Error::UnusualAddress);
         }
         if request.sats == 0 {
             return Err(Error::ZeroIncrement);
@@ -280,7 +264,7 @@ impl Channel {
             sequence: request.sequence,
             paid: state.paid.clone(),
         };
-        let paid = next.paid.entry(request.service.clone()).or_default();
+        let paid = next.paid.entry(request.pay_to.clone()).or_default();
         *paid = paid.checked_add(request.sats).ok_or(Error::Overflow)?;
         let tx = self.settlement(&next, self.expiry_height()?)?;
         self.check_limits(&tx, tip)?;
@@ -367,30 +351,29 @@ impl Channel {
         let Some((change, payouts)) = rest.split_last() else {
             return Err(Error::NotCanonical);
         };
-        let registry = &self.agreement.registry.payouts;
         let mut paid = BTreeMap::new();
         for TxOut {
             value,
             script_pubkey,
         } in payouts
         {
-            let Some((service, _)) = registry.iter().find(|(_, s)| *s == script_pubkey) else {
+            if !after.paid.contains_key(script_pubkey) {
                 return Err(Error::UnexpectedOutput(script_pubkey.to_hex_string()));
-            };
-            if paid.insert(service, value.to_sat()).is_some() {
+            }
+            if paid.insert(script_pubkey, value.to_sat()).is_some() {
                 return Err(Error::DuplicateOutput);
             }
         }
         if Some(&change.script_pubkey) != expected.output.last().map(|o| &o.script_pubkey) {
             return Err(Error::ChangePolicy);
         }
-        for service in registry.keys() {
-            let now = paid.get(service).copied().unwrap_or(0);
-            if now < before.paid_to(service) {
-                return Err(Error::BalanceDecreased(service.clone()));
+        for (script, owed) in &after.paid {
+            let now = paid.get(script).copied().unwrap_or(0);
+            if now < before.paid_to(script) {
+                return Err(Error::BalanceDecreased(script.to_hex_string()));
             }
-            if now != after.paid_to(service) {
-                return Err(Error::WrongIncrement(service.clone()));
+            if now != *owed {
+                return Err(Error::WrongIncrement(script.to_hex_string()));
             }
         }
         // Wide enough that no set of outputs can overflow it.
@@ -415,7 +398,7 @@ impl Channel {
     ) -> Result<Obligation, Error> {
         Ok(Obligation {
             request: request.clone(),
-            cumulative_sats: state.paid_to(&request.service),
+            cumulative_sats: state.paid_to(&request.pay_to),
             settlement_digest: self.joint_digest(tx)?,
             settlement_txid: tx.compute_txid(),
         })
@@ -539,13 +522,12 @@ impl Channel {
         };
 
         let mut shortfall = BTreeMap::new();
-        for (service, owed) in &owed.paid {
-            let script = self.agreement.registry.payouts.get(service);
+        for (script, owed) in &owed.paid {
             let paid = (spend.output.iter())
-                .filter(|o| Some(&o.script_pubkey) == script)
+                .filter(|o| o.script_pubkey == *script)
                 .fold(0u64, |sum, o| sum.saturating_add(o.value.to_sat()));
             if paid < *owed {
-                shortfall.insert(service.clone(), owed - paid);
+                shortfall.insert(script.clone(), owed - paid);
             }
         }
 

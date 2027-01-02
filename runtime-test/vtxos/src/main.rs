@@ -9,7 +9,7 @@ use std::process::ExitCode;
 use std::{env, fs};
 
 use bitcoin::hashes::{sha256, Hash};
-use bitcoin::{Address, Network};
+use bitcoin::{Address, Network, Script};
 use channel::{fixture, own_key, Report, Saved, Spend, Status, Wallet};
 use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
@@ -25,7 +25,7 @@ usage: vtxos <command>
   address <blocks>           register with the enclave and print the deposit address
                              (<blocks>: how long after the deposit the user can leave alone)
   board <sats>               deposit, and confirm it
-  pay <service> <sats> [id]  pay A, B or C; the same id is always the same payment
+  pay <address> <sats> [id]  pay any address; the same id is always the same payment
   status                     what the wallet knows, and whether the operator agrees
   settle                     ask the operator to settle now
   renew <height>             agree to a later exit block
@@ -59,8 +59,8 @@ fn run(arguments: &[&str]) -> Result<()> {
         ["up"] => up(),
         ["address", blocks] => address(blocks.parse()?),
         ["board", sats] => board(sats.parse()?),
-        ["pay", service, sats] => pay(service, sats.parse()?, None),
-        ["pay", service, sats, id] => pay(service, sats.parse()?, Some(id)),
+        ["pay", address, sats] => pay(address, sats.parse()?, None),
+        ["pay", address, sats, id] => pay(address, sats.parse()?, Some(id)),
         ["status"] => status(),
         ["settle"] => settle(),
         ["renew", height] => renew(height.parse()?),
@@ -143,10 +143,16 @@ fn describe(report: &Report) {
         Spend::Refund => println!("block {height}: the user left alone ({txid})"),
         Spend::Unknown => println!("block {height}: settled a state not on file ({txid})"),
     }
-    for (service, sats) in shortfall {
-        let sats = thousands(*sats);
-        println!("  service {service} holds receipts for {sats} sats it was not paid");
+    for (script, sats) in shortfall {
+        let (address, sats) = (address_of(script), thousands(*sats));
+        println!("  {address} has receipts for {sats} sats it was not paid");
     }
+}
+
+/// How people write a script down.
+fn address_of(script: &Script) -> String {
+    let address = Address::from_script(script, Network::Regtest);
+    address.map_or_else(|_| script.to_hex_string(), |address| address.to_string())
 }
 
 fn up() -> Result<()> {
@@ -192,7 +198,7 @@ fn address(delay: u16) -> Result<()> {
         return Err("the operator opened another channel than this wallet".into());
     }
     let script = wallet.channel().policy.script_pubkey();
-    println!("{}", Address::from_script(&script, Network::Regtest)?);
+    println!("{}", address_of(&script));
     Ok(())
 }
 
@@ -218,13 +224,17 @@ fn board(sats: u64) -> Result<()> {
     Ok(())
 }
 
-fn pay(service: &str, sats: u64, id: Option<&str>) -> Result<()> {
+fn pay(address: &str, sats: u64, id: Option<&str>) -> Result<()> {
+    let pay_to = (address.parse::<Address<_>>())
+        .and_then(|address| address.require_network(Network::Regtest))
+        .map_err(|_| format!("{address} is not a regtest address"))?
+        .script_pubkey();
     let node = node()?;
     let (mut wallet, mut operator) = (wallet(&node)?, operator()?);
     // Numbered by receipts, so that running this again after a crash finishes the same payment.
     let next = format!("payment-{}", wallet.receipts().count() + 1);
     let (id, tip) = (id.unwrap_or(&next), node.height()?);
-    let receipt = (operator.payments()?).pay(&mut wallet, id, service, sats, tip)?;
+    let receipt = (operator.payments()?).pay(&mut wallet, id, &pay_to, sats, tip)?;
     println!("{}", serde_json::to_string_pretty(&receipt)?);
     Ok(())
 }
@@ -269,8 +279,8 @@ fn describe_channel(wallet: &Wallet, tip: u32) -> Result<()> {
     );
     println!("leave alone   from block {}", channel.exit_height()?);
     println!("state         S{}", state.sequence);
-    for (service, sats) in &state.paid {
-        println!("  service {service}   {} sats", thousands(*sats));
+    for (script, sats) in &state.paid {
+        println!("  {}   {} sats", address_of(script), thousands(*sats));
     }
     if state.sequence > 0 {
         let tx = channel.settlement(&state, expiry)?;

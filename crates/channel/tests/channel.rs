@@ -50,7 +50,7 @@ fn restart(dir: &TempDir, wallet: Wallet, ledger: Ledger) -> (Wallet, Ledger) {
 }
 
 fn script_of(service: &str) -> ScriptBuf {
-    fixture::example_agreement().registry.payouts[service].clone()
+    fixture::service_script(service)
 }
 
 fn output_of<'a>(tx: &'a mut Transaction, service: &str) -> &'a mut TxOut {
@@ -134,7 +134,7 @@ fn s1_to_s4_match_the_table() {
         let state = wallet.state();
         assert_eq!(state, *ledger.state());
         assert_eq!(state.sequence, n as u64 + 1);
-        assert_eq!(["A", "B", "C"].map(|s| state.paid_to(s)), paid);
+        assert_eq!(["A", "B", "C"].map(|s| state.paid_to(&script_of(s))), paid);
 
         let tx = wallet.channel().settlement(&state, H).unwrap();
         // Every state spends the deposit itself, never the change of the state before.
@@ -174,11 +174,10 @@ fn the_fixture_file_is_what_the_code_makes() {
 fn the_wallet_signs_only_its_own_transaction() {
     let (_dir, mut wallet, mut ledger) = example();
     pay(&mut wallet, &mut ledger, 3);
-    let request = wallet.request("s4", "A", 5_000).unwrap();
+    let request = wallet.request("s4", &script_of("A"), 5_000).unwrap();
     let (honest, _) = ledger.propose(&request, TIP).unwrap();
 
-    let stranger = fixture::service_key("nobody").x_only_public_key().0;
-    let stranger = ScriptBuf::new_p2tr(SECP256K1, stranger, None);
+    let stranger = script_of("nobody");
     let boarding = wallet.channel().policy.clone();
     let mut later = boarding.clone();
     later.expiry = Expiry::Height(H + 1);
@@ -261,7 +260,7 @@ fn the_wallet_signs_only_its_own_transaction() {
                 shift(&mut output_of(tx, "B").value, -1);
                 shift(&mut tx.output[4].value, 1);
             }),
-            Error::BalanceDecreased("B".into()),
+            Error::BalanceDecreased(script_of("B").to_hex_string()),
         ),
         (
             "a dropped service",
@@ -270,7 +269,7 @@ fn the_wallet_signs_only_its_own_transaction() {
                 let script = script_of("C");
                 tx.output.retain(|o| o.script_pubkey != script);
             }),
-            Error::BalanceDecreased("C".into()),
+            Error::BalanceDecreased(script_of("C").to_hex_string()),
         ),
         (
             "a larger increment",
@@ -278,7 +277,7 @@ fn the_wallet_signs_only_its_own_transaction() {
                 shift(&mut output_of(tx, "A").value, 1);
                 shift(&mut tx.output[4].value, -1);
             }),
-            Error::WrongIncrement("A".into()),
+            Error::WrongIncrement(script_of("A").to_hex_string()),
         ),
         (
             "a smaller increment",
@@ -286,7 +285,7 @@ fn the_wallet_signs_only_its_own_transaction() {
                 shift(&mut output_of(tx, "A").value, -1);
                 shift(&mut tx.output[4].value, 1);
             }),
-            Error::WrongIncrement("A".into()),
+            Error::WrongIncrement(script_of("A").to_hex_string()),
         ),
         (
             "an increment to another service",
@@ -294,7 +293,7 @@ fn the_wallet_signs_only_its_own_transaction() {
                 shift(&mut output_of(tx, "C").value, 10);
                 shift(&mut tx.output[4].value, -10);
             }),
-            Error::WrongIncrement("C".into()),
+            Error::WrongIncrement(script_of("C").to_hex_string()),
         ),
         (
             "an excess fee",
@@ -376,7 +375,7 @@ fn never(_: TapSighash) -> Result<Signature, Error> {
 fn the_operator_refuses_bad_requests() {
     let (_dir, mut wallet, mut ledger) = example();
     pay(&mut wallet, &mut ledger, 2);
-    let good = wallet.request("s3", "C", 10_000).unwrap();
+    let good = wallet.request("s3", &script_of("C"), 10_000).unwrap();
     let change = |change: fn(&mut Request)| {
         let mut request = good.clone();
         change(&mut request);
@@ -384,7 +383,6 @@ fn the_operator_refuses_bad_requests() {
     };
     let cases = [
         (change(|r| r.channel.vout += 1), Error::WrongChannel),
-        (change(|r| r.registry_version += 1), Error::WrongRegistry),
         (
             change(|r| r.sequence = 2),
             Error::StaleSequence {
@@ -399,13 +397,22 @@ fn the_operator_refuses_bad_requests() {
                 got: 4,
             },
         ),
+        // The anchor's script, data that pays nobody, and nothing at all.
         (
-            change(|r| r.service = "D".into()),
-            Error::UnknownService("D".into()),
+            change(|r| r.pay_to = ScriptBuf::new_p2a()),
+            Error::UnusualAddress,
+        ),
+        (
+            change(|r| r.pay_to = ScriptBuf::new_op_return([0; 8])),
+            Error::UnusualAddress,
+        ),
+        (
+            change(|r| r.pay_to = ScriptBuf::new()),
+            Error::UnusualAddress,
         ),
         (change(|r| r.sats = 0), Error::ZeroIncrement),
         (
-            change(|r| (r.service, r.sats) = ("A".into(), u64::MAX)),
+            change(|r| (r.pay_to, r.sats) = (script_of("A"), u64::MAX)),
             Error::Overflow,
         ),
         (change(|r| r.sats = 68_761), Error::InsufficientFunds),
@@ -444,11 +451,11 @@ fn a_request_id_means_one_payment() {
     let first = pay(&mut wallet, &mut ledger, 1).remove(0);
     let again = fixture::pay(&mut wallet, &mut ledger, "p1", "A", 20_000, TIP).unwrap();
     assert_eq!(again, first);
-    assert_eq!(wallet.state().paid_to("A"), 20_000);
+    assert_eq!(wallet.state().paid_to(&script_of("A")), 20_000);
 
     let reused = Err(Error::ReusedRequestId("p1".into()));
-    assert_eq!(wallet.request("p1", "A", 20_001), reused);
-    assert_eq!(wallet.request("p1", "B", 20_000), reused);
+    assert_eq!(wallet.request("p1", &script_of("A"), 20_001), reused);
+    assert_eq!(wallet.request("p1", &script_of("B"), 20_000), reused);
     // The operator enforces it too, for a wallet that does not.
     let altered = Request {
         sats: 20_001,
@@ -461,7 +468,7 @@ fn a_request_id_means_one_payment() {
 #[test]
 fn only_the_joint_keys_signature_on_exactly_this_settlement_is_accepted() {
     let (_dir, wallet, mut ledger) = example();
-    let request = wallet.request("p1", "A", 20_000).unwrap();
+    let request = wallet.request("p1", &script_of("A"), 20_000).unwrap();
     let (tx, agreed) = ledger.propose(&request, TIP).unwrap();
     let channel = wallet.channel();
     let digest = |tx: &Transaction, mode| {
@@ -530,7 +537,7 @@ fn closing_stops_payments_but_not_lost_receipts() {
     // Something is owed now, and this is the last moment to see to it.
     assert_eq!(ledger.due(), Some(H - 6));
 
-    let request = wallet.request("p2", "B", 10_000).unwrap();
+    let request = wallet.request("p2", &script_of("B"), 10_000).unwrap();
     let (tx, _) = ledger.propose(&request, TIP).unwrap();
     let signature = wallet.sign(&request, &tx, TIP, fixture::sign).unwrap();
     let close = ledger.close().unwrap();
@@ -547,24 +554,27 @@ fn closing_stops_payments_but_not_lost_receipts() {
 
 /// Makes `count` payments and expects both sides, each on its own, to refuse the next.
 fn stops_after(agreement: Agreement, count: usize, sats: u64, error: Error) {
-    let services: Vec<String> = agreement.registry.payouts.keys().cloned().collect();
+    let services = fixture::numbered_services(count + 1);
     let dir = TempDir::new().unwrap();
     let (mut wallet, mut ledger) = fixture::boarded(&dir, agreement).unwrap();
     // Any transaction will do: the wallet must refuse before it compares them.
-    let request = wallet.request("any", &services[0], 1_000).unwrap();
+    let request = wallet
+        .request("any", &script_of(&services[0]), 1_000)
+        .unwrap();
     let (any, _) = ledger.propose(&request, TIP).unwrap();
     for (n, service) in services.iter().take(count).enumerate() {
         let id = format!("p{n}");
         fixture::pay(&mut wallet, &mut ledger, &id, service, sats, TIP).unwrap();
     }
-    let request = wallet.request("one-more", &services[count], sats).unwrap();
+    let last = script_of(&services[count]);
+    let request = wallet.request("one-more", &last, sats).unwrap();
     assert_eq!(ledger.propose(&request, TIP), Err(error.clone()));
     assert_eq!(wallet.sign(&request, &any, TIP, never), Err(error));
 }
 
 #[test]
 fn payments_stop_at_the_feerate_floor() {
-    let agreement = fixture::agreement(&fixture::numbered_services(21));
+    let agreement = fixture::example_agreement();
     let error = Error::FeerateTooLow {
         fee_sats: 1_000,
         vsize: 1_010,
@@ -574,7 +584,7 @@ fn payments_stop_at_the_feerate_floor() {
 
 #[test]
 fn payments_stop_at_the_size_limit() {
-    let mut agreement = fixture::agreement(&fixture::numbered_services(44));
+    let mut agreement = fixture::example_agreement();
     agreement.fee_sats = 5_000;
     agreement.limits.max_fee_sats = 5_000;
     stops_after(agreement, 43, 500, Error::TooLarge { vsize: 2_042 });
@@ -594,16 +604,30 @@ fn payments_stop_before_any_output_is_dust() {
     assert_eq!(close.output[2].value.to_sat(), 330);
 
     // Nodes want more in an output that costs more to spend, whatever the configured minimum.
-    let mut agreement = agreement;
+    let (_dir, wallet, ledger) = example();
     let old_style = ScriptBuf::new_p2pkh(&PubkeyHash::all_zeros());
-    agreement.registry.payouts.insert("A".into(), old_style);
-    stops_after(agreement, 0, 545, Error::Dust { sats: 545 });
+    let request = wallet.request("p1", &old_style, 545).unwrap();
+    let refused = ledger.propose(&request, TIP);
+    assert_eq!(refused, Err(Error::Dust { sats: 545 }));
+    let request = wallet.request("p1", &old_style, 546).unwrap();
+    assert!(ledger.propose(&request, TIP).is_ok());
+}
+
+#[test]
+fn nobody_is_paid_at_the_change_address() {
+    let (_dir, wallet, ledger) = example();
+    let channel = wallet.channel();
+    let tx = channel.settlement(&State::default(), H).unwrap();
+    let change = &tx.output.last().unwrap().script_pubkey;
+    let request = wallet.request("p1", change, 1_000).unwrap();
+    let refused = ledger.propose(&request, TIP);
+    assert_eq!(refused, Err(Error::DuplicateOutput));
 }
 
 #[test]
 fn payments_stop_near_the_expiry() {
     let (_dir, mut wallet, mut ledger) = example();
-    let request = wallet.request("p1", "A", 20_000).unwrap();
+    let request = wallet.request("p1", &script_of("A"), 20_000).unwrap();
     let error = Error::TooCloseToExpiry { blocks_left: 5 };
     let (tx, _) = ledger.propose(&request, TIP).unwrap();
     let late = wallet.sign(&request, &tx, H - 5, never);
@@ -625,10 +649,20 @@ fn payments_stop_near_the_expiry() {
 /// One that is too large could not be stored as closing, and so could never be settled.
 #[test]
 fn a_full_ledger_still_fits_in_the_store() {
-    let (_dir, mut wallet, mut ledger) = example();
-    pay(&mut wallet, &mut ledger, 1);
+    // As many different addresses as one settlement has room for.
+    let mut agreement = fixture::example_agreement();
+    agreement.fee_sats = 5_000;
+    agreement.limits.max_fee_sats = 5_000;
+    let dir = TempDir::new().unwrap();
+    let (mut wallet, mut ledger) = fixture::boarded(&dir, agreement).unwrap();
+    for service in fixture::numbered_services(43) {
+        fixture::pay(&mut wallet, &mut ledger, &service, &service, 500, TIP).unwrap();
+    }
+    let owed = ledger.state().paid.keys();
+    let owed: std::collections::BTreeMap<_, _> =
+        owed.map(|to| (to, Amount::MAX_MONEY.to_sat())).collect();
     let mut stored = json!(ledger);
-    let mut paid = stored["obligations"][0].take();
+    let mut paid = stored["obligations"][42].take();
     // The longest there can be: these are written with a backslash each.
     paid["request"]["sats"] = json!(Amount::MAX_MONEY.to_sat());
     paid["cumulative_sats"] = json!(Amount::MAX_MONEY.to_sat());
@@ -643,17 +677,17 @@ fn a_full_ledger_still_fits_in_the_store() {
     let mut ledger: Ledger = serde_json::from_value(stored).unwrap();
     let one_more = Request {
         channel: funding_of(&wallet),
-        registry_version: 1,
         sequence: MAX_PAYMENTS as u64 + 1,
         id: "one-more".into(),
-        service: "A".into(),
+        pay_to: script_of("A"),
         sats: 1_000,
     };
     assert_eq!(ledger.propose(&one_more, TIP), Err(Error::HistoryFull));
 
     let close = ledger.close().unwrap();
     let closed = json!(ledger);
-    let report = json!(ledger.confirm(&close, 103).unwrap());
+    let mut report = json!(ledger.confirm(&close, 103).unwrap());
+    report["shortfall"] = json!(owed);
     let mut full = closed.clone();
     full["reports"] = vec![report; MAX_REPORTS].into();
     let size = full.to_string().len();
@@ -668,7 +702,7 @@ fn a_full_ledger_still_fits_in_the_store() {
     assert!(kept[0]["request"]["id"]
         .as_str()
         .unwrap()
-        .starts_with("0300"));
+        .starts_with("0250"));
 }
 
 #[test]
@@ -682,18 +716,10 @@ fn terms_that_cannot_work_are_refused_before_boarding() {
     let good = fixture::example_agreement();
     assert_eq!(open(good.clone(), DELAY), None);
     assert_eq!(open(good.clone(), 0), Some(Error::BadExpiry));
-    let mut greedy = good.clone();
+    let mut greedy = good;
     greedy.fee_sats = 1_001;
     let error = Error::FeeTooHigh { fee_sats: 1_001 };
     assert_eq!(open(greedy, DELAY), Some(error));
-    let mut anyone = good.clone();
-    let payouts = &mut anyone.registry.payouts;
-    payouts.insert("B".into(), ScriptBuf::new_p2a());
-    assert_eq!(open(anyone, DELAY), Some(Error::DuplicateOutput));
-    let mut shared = good;
-    let script = shared.registry.payouts["A"].clone();
-    shared.registry.payouts.insert("B".into(), script);
-    assert_eq!(open(shared, DELAY), Some(Error::DuplicateOutput));
 }
 
 // Receipts.
@@ -704,15 +730,17 @@ fn a_receipt_covers_every_field() {
     let receipt = pay(&mut wallet, &mut ledger, 1).remove(0);
     let key = wallet.channel().agreement.receipt_key;
     receipt.verify(&key).unwrap();
-    let changes: [fn(&mut Obligation); 11] = [
+    let changes: [fn(&mut Obligation); 10] = [
         |o| o.request.channel.txid = Txid::all_zeros(),
         |o| o.request.channel.vout += 1,
-        |o| o.request.registry_version += 1,
         |o| o.request.sequence += 1,
         |o| o.request.id.push('x'),
-        // The same bytes, split differently between the two strings.
-        |o| (o.request.id, o.request.service) = ("p".into(), "1A".into()),
-        |o| o.request.service = "B".into(),
+        // The same bytes, split differently between the ID and the script.
+        |o| {
+            o.request.id = "p".into();
+            o.request.pay_to = [b"1", o.request.pay_to.as_bytes()].concat().into();
+        },
+        |o| o.request.pay_to = script_of("B"),
         |o| o.request.sats += 1,
         |o| o.cumulative_sats += 1,
         |o| o.settlement_digest = TapSighash::all_zeros(),
@@ -729,7 +757,7 @@ fn a_receipt_covers_every_field() {
 #[test]
 fn the_wallet_refuses_receipts_it_did_not_sign_for() {
     let (_dir, mut wallet, mut ledger) = example();
-    let request = wallet.request("p1", "A", 20_000).unwrap();
+    let request = wallet.request("p1", &script_of("A"), 20_000).unwrap();
     let (tx, _) = ledger.propose(&request, TIP).unwrap();
     let signature = wallet.sign(&request, &tx, TIP, fixture::sign).unwrap();
     let receipt = fixture::receipt(ledger.accept(&request, &signature, TIP).unwrap());
@@ -755,7 +783,7 @@ fn a_payment_survives_a_crash_at_every_step() {
     // Nothing sent, proposal lost, signed but not sent, and receipt lost.
     for step in 0..4 {
         let (dir, mut wallet, mut ledger) = example();
-        let request = wallet.request("p1", "A", 20_000).unwrap();
+        let request = wallet.request("p1", &script_of("A"), 20_000).unwrap();
         let mut lost = None;
         if step >= 1 {
             let (tx, _) = ledger.propose(&request, TIP).unwrap();
@@ -771,7 +799,7 @@ fn a_payment_survives_a_crash_at_every_step() {
         assert_eq!(wallet.pending(), (step >= 2).then_some(&request));
         if step >= 2 {
             let busy = Err(Error::PaymentPending("p1".into()));
-            assert_eq!(wallet.request("p2", "B", 1_000), busy);
+            assert_eq!(wallet.request("p2", &script_of("B"), 1_000), busy);
             let busy = Err(Error::PaymentPending("p1".into()));
             assert_eq!(wallet.authorize_renewal(H + 30), busy);
             if step == 2 {
@@ -789,7 +817,10 @@ fn a_payment_survives_a_crash_at_every_step() {
         assert!(lost.is_none_or(|lost| lost == receipt.obligation));
         assert_eq!(wallet.pending(), None);
         for state in [&wallet.state(), ledger.state()] {
-            assert_eq!((state.sequence, state.paid_to("A")), (1, 20_000));
+            assert_eq!(
+                (state.sequence, state.paid_to(&script_of("A"))),
+                (1, 20_000)
+            );
         }
     }
 }
@@ -798,7 +829,7 @@ fn a_payment_survives_a_crash_at_every_step() {
 fn the_wallet_goes_on_only_with_what_reached_the_disk() {
     let (dir, mut wallet, mut ledger) = example();
     let (away, here) = (dir.with_extension("away"), dir.to_path_buf());
-    let request = wallet.request("p1", "A", 20_000).unwrap();
+    let request = wallet.request("p1", &script_of("A"), 20_000).unwrap();
     let (tx, _) = ledger.propose(&request, TIP).unwrap();
 
     fs::rename(&here, &away).unwrap();
@@ -828,7 +859,7 @@ fn one_of_eight_rival_payments_wins() {
         let copy = dir.join(format!("copy-{n}.json"));
         fs::copy(dir.join("wallet.json"), &copy).unwrap();
         let mut wallet = Wallet::open(&copy).unwrap();
-        let request = wallet.request(&format!("rival-{n}"), "A", 1_000 + n);
+        let request = wallet.request(&format!("rival-{n}"), &script_of("A"), 1_000 + n);
         let request = request.unwrap();
         let (tx, _) = ledger.propose(&request, TIP).unwrap();
         let signature = wallet.sign(&request, &tx, TIP, fixture::sign).unwrap();
@@ -848,7 +879,7 @@ fn one_of_eight_rival_payments_wins() {
     // The winner's message counts once, however often it comes.
     assert_eq!(ledger.accept(request, signature, TIP), Ok(won));
     let state = ledger.state();
-    assert_eq!((state.sequence, state.paid_to("A")), (1, 1_000));
+    assert_eq!((state.sequence, state.paid_to(&script_of("A"))), (1, 1_000));
 }
 
 #[test]
@@ -1000,7 +1031,7 @@ fn reconciling_names_what_each_service_is_still_owed() {
 fn an_unacknowledged_payment_can_still_be_settled() {
     let (_dir, mut wallet, mut ledger) = example();
     pay(&mut wallet, &mut ledger, 1);
-    let request = wallet.request("p2", "B", 10_000).unwrap();
+    let request = wallet.request("p2", &script_of("B"), 10_000).unwrap();
     let (tx, _) = ledger.propose(&request, TIP).unwrap();
     let signature = wallet.sign(&request, &tx, TIP, fixture::sign).unwrap();
     ledger.accept(&request, &signature, TIP).unwrap();
@@ -1063,14 +1094,16 @@ fn only_a_separate_authorization_moves_the_exit() {
 
     let close = fixture::renew(&mut wallet, &mut ledger, 160, TIP).unwrap();
     // Agreed, so this output takes no more payments from either side.
-    assert_eq!(wallet.request("p5", "A", 1_000), Err(Error::Closing));
+    assert_eq!(
+        wallet.request("p5", &script_of("A"), 1_000),
+        Err(Error::Closing)
+    );
     assert_eq!(wallet.authorize_renewal(170), Err(Error::Closing));
     let late = Request {
         channel: funding_of(&wallet),
-        registry_version: 1,
         sequence: 5,
         id: "p5".into(),
-        service: "A".into(),
+        pay_to: script_of("A"),
         sats: 1_000,
     };
     assert_eq!(ledger.propose(&late, TIP), Err(Error::Closing));

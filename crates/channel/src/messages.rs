@@ -4,22 +4,21 @@ use bitcoin::consensus::{serde as consensus, Encodable};
 use bitcoin::hashes::{sha256, Hash, HashEngine};
 use bitcoin::secp256k1::schnorr::Signature;
 use bitcoin::secp256k1::{Keypair, Message, PublicKey, SecretKey, XOnlyPublicKey, SECP256K1};
-use bitcoin::{OutPoint, TapSighash, Transaction, Txid};
+use bitcoin::{OutPoint, ScriptBuf, TapSighash, Transaction, Txid};
 use serde::{Deserialize, Serialize};
 
 use crate::channel::{Channel, Report, State};
 use crate::Error;
 
-/// Step 1, wallet → operator: add this much to what this service gets.
+/// Step 1, wallet → operator: add this much to what goes to this script.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Request {
     pub channel: OutPoint,
-    pub registry_version: u32,
     /// The state this payment creates: one more than the last accepted one.
     pub sequence: u64,
     /// Chosen by the wallet. One ID is one payment, however often it is sent.
     pub id: String,
-    pub service: String,
+    pub pay_to: ScriptBuf,
     pub sats: u64,
 }
 
@@ -66,7 +65,7 @@ pub struct Receipt {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Obligation {
     pub request: Request,
-    /// Everything this channel now owes the service.
+    /// Everything this channel now owes that script.
     pub cumulative_sats: u64,
     pub settlement_digest: TapSighash,
     pub settlement_txid: Txid,
@@ -89,7 +88,7 @@ impl Receipt {
 }
 
 impl Obligation {
-    /// A BIP 340 tagged hash of every field. Strings carry their length, so no two obligations
+    /// A BIP 340 tagged hash of every field. The ID and the script carry their length, so no two obligations
     /// encode alike.
     fn message(&self) -> Message {
         let tag = sha256::Hash::hash(b"vtxos/receipt/v1");
@@ -98,14 +97,13 @@ impl Obligation {
         engine.input(tag.as_ref());
         let Request {
             channel,
-            registry_version,
             sequence,
             id,
-            service,
+            pay_to,
             sats,
         } = &self.request;
         (
-            (channel, registry_version, sequence, id, service, sats),
+            (channel, sequence, id, pay_to, sats),
             self.cumulative_sats,
             self.settlement_digest.to_byte_array(),
             self.settlement_txid,

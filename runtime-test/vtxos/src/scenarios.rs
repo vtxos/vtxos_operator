@@ -5,7 +5,7 @@ use std::fmt::Write;
 
 use bitcoin::secp256k1::SECP256K1;
 use bitcoin::{ScriptBuf, Transaction};
-use channel::fixture::{self, TempDir, DELAY, DEPOSIT_SATS, FEE_SATS, PAYMENTS};
+use channel::fixture::{self, service_script, TempDir, DELAY, DEPOSIT_SATS, FEE_SATS, PAYMENTS};
 use channel::{Agreement, Ledger, Receipt, Report, Spend, Wallet, ANCHOR_SATS};
 
 use crate::node::Node;
@@ -35,7 +35,7 @@ pub struct Outcome {
     /// The first block that could hold the user's exit, which is where the run put it.
     pub exit_height: u32,
     pub recovered_sats: u64,
-    pub shortfall: BTreeMap<String, u64>,
+    pub shortfall: BTreeMap<ScriptBuf, u64>,
 }
 
 pub type Scenario = (&'static str, fn() -> Result<Outcome>);
@@ -59,9 +59,11 @@ pub fn table() -> Result<String> {
          |---|---|---:|---:|---|\n",
     );
     for ((name, _), outcome) in ALL.iter().zip(outcomes) {
-        let short = (outcome.shortfall.iter())
-            .map(|(service, sats)| format!("{service} {}", thousands(*sats)))
-            .collect::<Vec<_>>();
+        let short = |service| {
+            let sats = outcome.shortfall.get(&service_script(service))?;
+            Some(format!("{service} {}", thousands(*sats)))
+        };
+        let short: Vec<_> = ["A", "B", "C"].into_iter().filter_map(short).collect();
         writeln!(
             table,
             "| {name} | {} | {} | {} | {} |",
@@ -245,8 +247,7 @@ fn normal_close() -> Result<Outcome> {
     let anchor = left.remove(&ScriptBuf::new_p2a());
     expect(anchor == Some(ANCHOR_SATS), "there is an anchor")?;
     for (service, sats) in [("A", 25_000), ("B", 10_000), ("C", 10_000)] {
-        let script = &boarding.agreement.registry.payouts[service];
-        let paid = left.remove(script) == Some(sats);
+        let paid = left.remove(&service_script(service)) == Some(sats);
         expect(paid, &format!("{service} is paid {sats}"))?;
     }
     let channel = world.wallet.channel().clone();

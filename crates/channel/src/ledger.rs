@@ -19,7 +19,7 @@ use crate::Error;
 /// did not fit could not be settled either.
 // ponytail: some 500 bytes each, read and written with every payment. Keep each obligation under a
 // key of its own to lift the limit.
-pub const MAX_PAYMENTS: usize = 300;
+pub const MAX_PAYMENTS: usize = 250;
 
 /// How many earlier channels' reports stay on record, for the same reason.
 pub const MAX_REPORTS: usize = 20;
@@ -209,8 +209,8 @@ impl Ledger {
         let mut state = State::default();
         for paid in (self.obligations.iter()).filter(|o| o.request.channel == ended) {
             state.sequence = paid.request.sequence;
-            let service = paid.request.service.clone();
-            state.paid.insert(service, paid.cumulative_sats);
+            let pay_to = paid.request.pay_to.clone();
+            state.paid.insert(pay_to, paid.cumulative_sats);
             if paid.settlement_txid == txid {
                 break;
             }

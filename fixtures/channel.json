@@ -8,15 +8,7 @@
       "min_blocks_left": 6,
       "min_feerate": 1
     },
-    "receipt_key": "7933addfd5e8db7a571fa6f2d02c21fb42eba2c39671500db6a13af68977f53b",
-    "registry": {
-      "payouts": {
-        "A": "51202d10e802d16a38e438a3acd84205369a779c184493ad11db6daaa65b7d36bd2c",
-        "B": "512042f06f5c8846f5a894c048a7033c4eb94cc5885dae0b4e8bcefc499376dd3c73",
-        "C": "51206c3a76fff4277b749e68475f96596082fb81d6bf42f7bc78e4825cc08551afad"
-      },
-      "version": 1
-    }
+    "receipt_key": "7933addfd5e8db7a571fa6f2d02c21fb42eba2c39671500db6a13af68977f53b"
   },
   "boarding_output": {
     "policy": {
@@ -65,11 +57,19 @@
     "vtxos regtest test wallet seed 1",
     "vtxos regtest test operator seed"
   ],
+  "services": {
+    "A": "bcrt1p95gwsqk3dguwgw9r4nvyypfknfmecxzyjwk3rkmd42n9klfkh5kq4kc9ee",
+    "B": "bcrt1pgtcx7hyggm6639xqfznsx0zwh9xvtzza4c95az7wl3yexaka83esftknj6",
+    "C": "bcrt1pdsa8dll5yaahf8ngga0evktqstacr44lgtmmc78ysfwvpp2347ksmp2sn8"
+  },
   "states": [
     {
       "change_sats": 78760,
       "fee_sats": 1000,
       "name": "S1",
+      "paid_sats": {
+        "51202d10e802d16a38e438a3acd84205369a779c184493ad11db6daaa65b7d36bd2c": 20000
+      },
       "payment": "A +20000",
       "receipt": {
         "obligation": {
@@ -77,18 +77,14 @@
           "request": {
             "channel": "f8bcd4b21364205bbb6a0fdd38d60e07fa1cfb2e2c36aa44d2ebe0f4bf291776:0",
             "id": "payment-1",
-            "registry_version": 1,
+            "pay_to": "51202d10e802d16a38e438a3acd84205369a779c184493ad11db6daaa65b7d36bd2c",
             "sats": 20000,
-            "sequence": 1,
-            "service": "A"
+            "sequence": 1
           },
           "settlement_digest": "406cdce5f2fdf310c24c7e3f5f2424a3268affd6d1200442a21411c00e5ca069",
           "settlement_txid": "817753324a5c4b49b21a250de8516848044231717db61c3262c0211a6c3e4d68"
         },
-        "signature": "fe07ddb79ee3d05b716524dd5a517e8559a99f73c0fd2a73dcb61f0fcf5880592bd2c0e7a0234736e75a97b993aa871a93ea5dee3f44939403bee0e50d8cadbe"
-      },
-      "service_sats": {
-        "A": 20000
+        "signature": "42f9379c223027efd8c89b09b8b83caf49bca760b4f2ce05368dd5501a5fdc57f42d61e5fee354fcbf0b3dfc821bca963d4887d7077f4d757d3c3e6c5348b978"
       },
       "signed_vsize": 193,
       "unsigned_tx": "0300000001761729bff4e0ebd244aa362c2efb1cfa070ed638dd0f6abb5b206413b2d4bcf80000000000fdffffff03f0000000000000000451024e73204e0000000000002251202d10e802d16a38e438a3acd84205369a779c184493ad11db6daaa65b7d36bd2ca833010000000000225120a20863c0bf09e19ddc1304d4791a19f2b8c2e1a47d6483a080898664231095cc00000000"
@@ -97,6 +93,10 @@
       "change_sats": 68760,
       "fee_sats": 1000,
       "name": "S2",
+      "paid_sats": {
+        "51202d10e802d16a38e438a3acd84205369a779c184493ad11db6daaa65b7d36bd2c": 20000,
+        "512042f06f5c8846f5a894c048a7033c4eb94cc5885dae0b4e8bcefc499376dd3c73": 10000
+      },
       "payment": "B +10000",
       "receipt": {
         "obligation": {
@@ -104,19 +104,14 @@
           "request": {
             "channel": "f8bcd4b21364205bbb6a0fdd38d60e07fa1cfb2e2c36aa44d2ebe0f4bf291776:0",
             "id": "payment-2",
-            "registry_version": 1,
+            "pay_to": "512042f06f5c8846f5a894c048a7033c4eb94cc5885dae0b4e8bcefc499376dd3c73",
             "sats": 10000,
-            "sequence": 2,
-            "service": "B"
+            "sequence": 2
           },
           "settlement_digest": "1248e062859c54d0224aab373d207c4937b49a7aee40f83742914c136a989df8",
           "settlement_txid": "747e658107e1432f7ef59c02c969171227f141e73bb7b5b40b55353d159f083a"
         },
-        "signature": "9bf954936e7d7b1cb56cd78edef3494811333a371ab289c7e64040b1805a041d7f5cdbcd4010e4050bcb49332c1a9dd11b2a665eca1a82b52663104d26c40a8e"
-      },
-      "service_sats": {
-        "A": 20000,
-        "B": 10000
+        "signature": "328bf60caf6431025da4a64c77fbdbb56ef34b60f14bd06c97b472732dd8e6dcdbc1429100e91454fd9f19a27bc0cc072516b7db81ebb9a14ba7b380a68d9066"
       },
       "signed_vsize": 236,
       "unsigned_tx": "0300000001761729bff4e0ebd244aa362c2efb1cfa070ed638dd0f6abb5b206413b2d4bcf80000000000fdffffff04f0000000000000000451024e73204e0000000000002251202d10e802d16a38e438a3acd84205369a779c184493ad11db6daaa65b7d36bd2c102700000000000022512042f06f5c8846f5a894c048a7033c4eb94cc5885dae0b4e8bcefc499376dd3c73980c010000000000225120a20863c0bf09e19ddc1304d4791a19f2b8c2e1a47d6483a080898664231095cc00000000"
@@ -125,6 +120,11 @@
       "change_sats": 58760,
       "fee_sats": 1000,
       "name": "S3",
+      "paid_sats": {
+        "51202d10e802d16a38e438a3acd84205369a779c184493ad11db6daaa65b7d36bd2c": 20000,
+        "512042f06f5c8846f5a894c048a7033c4eb94cc5885dae0b4e8bcefc499376dd3c73": 10000,
+        "51206c3a76fff4277b749e68475f96596082fb81d6bf42f7bc78e4825cc08551afad": 10000
+      },
       "payment": "C +10000",
       "receipt": {
         "obligation": {
@@ -132,20 +132,14 @@
           "request": {
             "channel": "f8bcd4b21364205bbb6a0fdd38d60e07fa1cfb2e2c36aa44d2ebe0f4bf291776:0",
             "id": "payment-3",
-            "registry_version": 1,
+            "pay_to": "51206c3a76fff4277b749e68475f96596082fb81d6bf42f7bc78e4825cc08551afad",
             "sats": 10000,
-            "sequence": 3,
-            "service": "C"
+            "sequence": 3
           },
           "settlement_digest": "02de40659c31cf3cba1b07b82ec9f630ff032b67ad232ac9be4a7ad106b5e793",
           "settlement_txid": "93020c8414b02712cc99ed2f59344d2ce8adc6b3540637ad14b63c9a97bb34f1"
         },
-        "signature": "54baf95a80cc270efd17032d2b45d4564c8e95c9224f2501aa4679507706bd430a8b9c0658488bc4c6b9e3ff555611fccb95b356feee742e8c185b434e1c782a"
-      },
-      "service_sats": {
-        "A": 20000,
-        "B": 10000,
-        "C": 10000
+        "signature": "ce7647df801c5a74287fd5a7d23081f5ecdd8d956823b289b74061c2301d39453a10f2fe3bd63197f9104108670989b647f133c3e75b871a70ed4d04ff74a519"
       },
       "signed_vsize": 279,
       "unsigned_tx": "0300000001761729bff4e0ebd244aa362c2efb1cfa070ed638dd0f6abb5b206413b2d4bcf80000000000fdffffff05f0000000000000000451024e73204e0000000000002251202d10e802d16a38e438a3acd84205369a779c184493ad11db6daaa65b7d36bd2c102700000000000022512042f06f5c8846f5a894c048a7033c4eb94cc5885dae0b4e8bcefc499376dd3c7310270000000000002251206c3a76fff4277b749e68475f96596082fb81d6bf42f7bc78e4825cc08551afad88e5000000000000225120a20863c0bf09e19ddc1304d4791a19f2b8c2e1a47d6483a080898664231095cc00000000"
@@ -154,6 +148,11 @@
       "change_sats": 53760,
       "fee_sats": 1000,
       "name": "S4",
+      "paid_sats": {
+        "51202d10e802d16a38e438a3acd84205369a779c184493ad11db6daaa65b7d36bd2c": 25000,
+        "512042f06f5c8846f5a894c048a7033c4eb94cc5885dae0b4e8bcefc499376dd3c73": 10000,
+        "51206c3a76fff4277b749e68475f96596082fb81d6bf42f7bc78e4825cc08551afad": 10000
+      },
       "payment": "A +5000",
       "receipt": {
         "obligation": {
@@ -161,20 +160,14 @@
           "request": {
             "channel": "f8bcd4b21364205bbb6a0fdd38d60e07fa1cfb2e2c36aa44d2ebe0f4bf291776:0",
             "id": "payment-4",
-            "registry_version": 1,
+            "pay_to": "51202d10e802d16a38e438a3acd84205369a779c184493ad11db6daaa65b7d36bd2c",
             "sats": 5000,
-            "sequence": 4,
-            "service": "A"
+            "sequence": 4
           },
           "settlement_digest": "ac0aae94f049c4a4474f76937a26c65f44426fa1722324a2bf4fbdfe484403c1",
           "settlement_txid": "38fd0ccb5f158ce24d97a4f06c619874a982148ad02f92c12924b73c230ef598"
         },
-        "signature": "dd0587d0c1c0c65253b82d73208c29092b0ec876d595c6fe96ec093c2ada9c0d8111d479059c8e2be29fd7d4df1c0e854c48893edee229237d1e929a44642be5"
-      },
-      "service_sats": {
-        "A": 25000,
-        "B": 10000,
-        "C": 10000
+        "signature": "17d7e81092548de0fe6528daae8c069e2ea51fec18e3290414003c75825f963732896259c51b84b7583450056014419486ebe6f46c9b09be2413970fed0a9a5d"
       },
       "signed_vsize": 279,
       "unsigned_tx": "0300000001761729bff4e0ebd244aa362c2efb1cfa070ed638dd0f6abb5b206413b2d4bcf80000000000fdffffff05f0000000000000000451024e73a8610000000000002251202d10e802d16a38e438a3acd84205369a779c184493ad11db6daaa65b7d36bd2c102700000000000022512042f06f5c8846f5a894c048a7033c4eb94cc5885dae0b4e8bcefc499376dd3c7310270000000000002251206c3a76fff4277b749e68475f96596082fb81d6bf42f7bc78e4825cc08551afad00d2000000000000225120a20863c0bf09e19ddc1304d4791a19f2b8c2e1a47d6483a080898664231095cc00000000"

@@ -12,7 +12,7 @@ use bitcoin::secp256k1::{Keypair, XOnlyPublicKey};
 use bitcoin::{OutPoint, Transaction, Txid};
 use channel::bump;
 use channel::fixture::{
-    amounts, example_agreement, fee_key, TempDir, DELAY, DEPOSIT_SATS, PAYMENTS,
+    amounts, example_agreement, fee_key, service_script, TempDir, DELAY, DEPOSIT_SATS, PAYMENTS,
 };
 use channel::{own_key, Answer, Receipt, Request, Spend, Status, Wallet};
 use dev_enclave::target;
@@ -225,7 +225,7 @@ impl User {
 
     fn pay(&mut self, id: &str, service: &str, sats: u64, tip: u32) -> vtxos::Result<Receipt> {
         let call = self.remote.payments()?;
-        call.pay(&mut self.wallet, id, service, sats, tip)
+        call.pay(&mut self.wallet, id, &service_script(service), sats, tip)
     }
 
     /// S1 to S4, in one call.
@@ -233,7 +233,8 @@ impl User {
         let call = self.remote.payments().unwrap();
         for (n, (service, sats)) in (1..).zip(PAYMENTS) {
             let id = format!("payment-{n}");
-            call.pay(&mut self.wallet, &id, service, sats, tip).unwrap();
+            let to = service_script(service);
+            call.pay(&mut self.wallet, &id, &to, sats, tip).unwrap();
         }
     }
 
@@ -343,8 +344,8 @@ fn a_wallet_cannot_bend_the_rules() {
     let deposit = user.deposit();
     let request = |sequence: u64, id: &str, sats: u64| {
         json!({
-            "channel": deposit, "registry_version": 1, "sequence": sequence,
-            "id": id, "service": "A", "sats": sats,
+            "channel": deposit, "sequence": sequence,
+            "id": id, "pay_to": service_script("A"), "sats": sats,
         })
     };
     // The same ID with the same contents is the same receipt, and with others it is refused.
@@ -475,10 +476,9 @@ fn two_users_do_not_meet() {
     // Bob names Alice's deposit: as his own, and to pay from.
     let request = Request {
         channel: alice.deposit(),
-        registry_version: 1,
         sequence: 5,
         id: "theft".into(),
-        service: "C".into(),
+        pay_to: service_script("C"),
         sats: 1_000,
     };
     let refused = failure(bob.ask(&json!(request)));
@@ -751,11 +751,11 @@ fn how_fast_payments_go() {
         let (tip, started) = (world.node.height().unwrap(), Instant::now());
         let pay = |user: &mut User| {
             let call = user.remote.payments().unwrap();
-            let mut count = 0;
+            let (to, mut count) = (service_script("A"), 0);
             while started.elapsed() < EACH {
                 // The least an output may have, and then a sat at a time.
                 let (id, sats) = (format!("payment-{count}"), if count == 0 { 330 } else { 1 });
-                call.pay(&mut user.wallet, &id, "A", sats, tip).unwrap();
+                call.pay(&mut user.wallet, &id, &to, sats, tip).unwrap();
                 count += 1;
             }
             count

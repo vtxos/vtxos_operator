@@ -13,7 +13,7 @@ const SATS: u64 = 500;
 
 pub struct Case {
     pub name: &'static str,
-    /// Registered services. Payments go round them in order.
+    /// How many are paid. Payments go round them in order.
     pub services: usize,
     /// Stops here, or when a limit does.
     pub payments: usize,
@@ -74,7 +74,7 @@ pub fn cases() -> [Case; 5] {
 
 pub fn run(case: &Case) -> Result<Row> {
     let services = fixture::numbered_services(case.services);
-    let mut agreement = fixture::agreement(&services);
+    let mut agreement = fixture::example_agreement();
     agreement.fee_sats = case.fee_sats;
     agreement.limits = case.limits.clone();
     let mut world = World::with(agreement, 0, &[])?;

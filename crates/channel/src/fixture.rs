@@ -12,11 +12,11 @@ use bitcoin::hashes::{sha256, Hash};
 use bitcoin::secp256k1::schnorr::Signature;
 use bitcoin::secp256k1::{Keypair, Message, SECP256K1};
 use bitcoin::transaction::Version;
-use bitcoin::{Amount, ScriptBuf, TapSighash, Transaction, TxIn, TxOut};
+use bitcoin::{Address, Amount, Network, ScriptBuf, TapSighash, Transaction, TxIn, TxOut};
 use serde_json::{json, Value};
 
 use crate::policy::{Expiry, Policy};
-use crate::{own_key, Agreement, Error, Ledger, Limits, Obligation, Receipt, Registry, Wallet};
+use crate::{own_key, Agreement, Error, Ledger, Limits, Obligation, Receipt, Wallet};
 
 /// Of the user's exit key, and of the operator's receipt key.
 pub const SEEDS: [&[u8; 32]; 2] = [
@@ -27,7 +27,7 @@ pub const DEPOSIT_SATS: u64 = 100_000;
 pub const FEE_SATS: u64 = 1_000;
 /// D. A deposit in block 102, the first a new regtest chain allows, gives H = 130.
 pub const DELAY: u16 = 29;
-/// S1 to S4.
+/// S1 to S4. A, B and C are simulated services.
 pub const PAYMENTS: [(&str, u64); 4] = [("A", 20_000), ("B", 10_000), ("C", 10_000), ("A", 5_000)];
 
 fn named_key(name: &str) -> Keypair {
@@ -59,25 +59,18 @@ pub fn receipt(obligation: Obligation) -> Receipt {
     Receipt::sign(obligation, &own_key(SEEDS[1]))
 }
 
-pub fn agreement(services: &[String]) -> Agreement {
-    let payout = |name: &String| {
-        let key = service_key(name).x_only_public_key().0;
-        (name.clone(), ScriptBuf::new_p2tr(SECP256K1, key, None))
-    };
+/// Where a simulated service is paid.
+pub fn service_script(name: &str) -> ScriptBuf {
+    let key = service_key(name).x_only_public_key().0;
+    ScriptBuf::new_p2tr(SECP256K1, key, None)
+}
+
+pub fn example_agreement() -> Agreement {
     Agreement {
-        registry: Registry {
-            version: 1,
-            payouts: services.iter().map(payout).collect(),
-        },
         fee_sats: FEE_SATS,
         limits: Limits::default(),
         receipt_key: own_key(SEEDS[1]).x_only_public_key().0,
     }
-}
-
-/// Services A, B and C.
-pub fn example_agreement() -> Agreement {
-    agreement(&["A", "B", "C"].map(String::from))
 }
 
 /// A confirmed deposit to `script`, for tests that have no node.
@@ -138,7 +131,7 @@ pub fn pay(
     sats: u64,
     tip: u32,
 ) -> Result<Receipt, Error> {
-    let request = wallet.request(id, service, sats)?;
+    let request = wallet.request(id, &service_script(service), sats)?;
     let obligation = match ledger.accepted(&request)? {
         Some(known) => known,
         None => {
@@ -212,7 +205,7 @@ pub fn json() -> Result<Value, Error> {
         states.push(json!({
             "name": format!("S{n}"),
             "payment": format!("{service} +{sats}"),
-            "service_sats": state.paid,
+            "paid_sats": state.paid,
             "change_sats": change.value.to_sat(),
             "fee_sats": FEE_SATS,
             "unsigned_tx": serialize_hex(&tx),
@@ -220,6 +213,12 @@ pub fn json() -> Result<Value, Error> {
             "receipt": receipt,
         }));
     }
+    let services: BTreeMap<_, _> = ["A", "B", "C"]
+        .map(|name| {
+            let address = Address::from_script(&service_script(name), Network::Regtest);
+            (name, address.expect("a taproot script has one").to_string())
+        })
+        .into();
     let s4 = channel.settlement(&wallet.state(), expiry_height)?;
     wallet.confirm(&s4, 103)?;
     let change = wallet.channel();
@@ -230,6 +229,7 @@ pub fn json() -> Result<Value, Error> {
         "joint_key": "One test key. With an enclave, nobody has all of it.",
         "seeds": SEEDS.map(|seed| String::from_utf8_lossy(seed)),
         "agreement": channel.agreement,
+        "services": services,
         "funding": {
             "delay": DELAY,
             "deposit": funding,
@@ -248,6 +248,8 @@ pub fn numbered_services(count: usize) -> Vec<String> {
 }
 
 /// Amounts per service, written out for comparisons.
-pub fn amounts<const N: usize>(amounts: [(&str, u64); N]) -> BTreeMap<String, u64> {
-    amounts.map(|(service, sats)| (service.into(), sats)).into()
+pub fn amounts<const N: usize>(amounts: [(&str, u64); N]) -> BTreeMap<ScriptBuf, u64> {
+    amounts
+        .map(|(service, sats)| (service_script(service), sats))
+        .into()
 }

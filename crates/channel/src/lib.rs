@@ -16,9 +16,7 @@ mod wallet;
 
 use std::fmt;
 
-pub use channel::{
-    Agreement, Channel, Funding, Limits, Registry, Report, Spend, State, ANCHOR_SATS,
-};
+pub use channel::{Agreement, Channel, Funding, Limits, Report, Spend, State, ANCHOR_SATS};
 pub use ledger::Ledger;
 pub use messages::{Answer, Commitment, Half, Obligation, Open, Proposal, Proposed, Receipt};
 pub use messages::{Renewal, Request, Status};
@@ -39,8 +37,8 @@ pub fn own_key(seed: &[u8; 32]) -> Keypair {
 pub enum Error {
     // The request.
     WrongChannel,
-    WrongRegistry,
-    UnknownService(String),
+    /// Not one of the ordinary kinds of address.
+    UnusualAddress,
     ZeroIncrement,
     StaleSequence {
         expected: u64,
@@ -78,7 +76,7 @@ pub enum Error {
     WrongInput,
     /// The first output is not the agreed anchor, so nobody could raise the fee later.
     WrongAnchor,
-    /// Pays a script that is no registered service's.
+    /// Pays a script that the user did not name.
     UnexpectedOutput(String),
     DuplicateOutput,
     OutputOrder,

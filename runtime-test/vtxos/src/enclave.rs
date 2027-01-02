@@ -7,7 +7,7 @@ use std::time::Duration;
 use bitcoin::hashes::Hash;
 use bitcoin::hex::{FromHex, HexToBytesError};
 use bitcoin::secp256k1::{PublicKey, SecretKey, XOnlyPublicKey};
-use bitcoin::{OutPoint, TapSighash};
+use bitcoin::{OutPoint, Script, TapSighash};
 use channel::{Answer, Commitment, Half, Open, Proposal, Receipt, Status, Wallet};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -202,11 +202,11 @@ impl Call<'_> {
         &self,
         wallet: &mut Wallet,
         id: &str,
-        service: &str,
+        pay_to: &Script,
         sats: u64,
         tip: u32,
     ) -> Result<Receipt> {
-        let request = wallet.request(id, service, sats)?;
+        let request = wallet.request(id, pay_to, sats)?;
         self.send(&request)?;
         let mut answer = self.next()?;
         if let Answer::Proposal(Proposal { tx, commitment }) = &answer {

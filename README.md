@@ -45,21 +45,25 @@ settle by     block 130
 leave alone   from block 131
 ```
 
-Pay. Each payment prints the operator's signed receipt.
+Pay any Bitcoin address. Here are three, of the simulated services A, B and C. Each payment prints the
+operator's signed receipt.
 
 ```sh
-vtxos pay A 20000
-vtxos pay B 10000
-vtxos pay C 10000
-vtxos pay A 5000 lunch    # "lunch" is a request ID: run this again and nothing more is paid
+A=bcrt1p95gwsqk3dguwgw9r4nvyypfknfmecxzyjwk3rkmd42n9klfkh5kq4kc9ee
+B=bcrt1pgtcx7hyggm6639xqfznsx0zwh9xvtzza4c95az7wl3yexaka83esftknj6
+C=bcrt1pdsa8dll5yaahf8ngga0evktqstacr44lgtmmc78ysfwvpp2347ksmp2sn8
+vtxos pay $A 20000
+vtxos pay $B 10000
+vtxos pay $C 10000
+vtxos pay $A 5000 lunch    # "lunch" is a request ID: run this again and nothing more is paid
 vtxos status
 ```
 
 ```text
 state         S4
-  service A   25,000 sats
-  service B   10,000 sats
-  service C   10,000 sats
+  bcrt1p95gwsqk3dguwgw9r4nvyypfknfmecxzyjwk3rkmd42n9klfkh5kq4kc9ee   25,000 sats
+  bcrt1pgtcx7hyggm6639xqfznsx0zwh9xvtzza4c95az7wl3yexaka83esftknj6   10,000 sats
+  bcrt1pdsa8dll5yaahf8ngga0evktqstacr44lgtmmc78ysfwvpp2347ksmp2sn8   10,000 sats
   change      53,760 sats
   fee         1,000 sats for 279 vB
 operator      agrees
@@ -96,7 +100,7 @@ Other endings to try:
 ## Tests and benchmarks
 
 ```sh
-cargo test                                        # 59 tests, half a minute
+cargo test                                        # 60 tests, half a minute
 cargo test -p channel                             # the rules alone; needs no Docker
 scripts/test-enclave.sh                           # 12 more, with both guests in the real runtime
 vtxos scenarios                                   # the table of endings in RESULTS.md
@@ -159,14 +163,14 @@ H, the scripts and the control blocks, and refuses to open a file in which they 
 
 Every settlement spends the deposit directly. Its first output is an anchor of 240 sats that anyone can
 spend, with which the [fee can be raised](#the-signed-fee-can-become-too-low) later. Then it pays each
-service its running total in one output, sorted by script, and puts the user's change last. A newer settlement replaces an older one and never
-builds on it.
+address its running total in one output, sorted by script, and puts the user's change last. A newer
+settlement replaces an older one and never builds on it.
 
 ### One payment
 
-1. **Wallet → offchain guest:** a request with the channel, registry version, next sequence number,
-   request ID, service and amount.
-2. **Offchain guest → settlement guest:** the same. The settlement guest checks the limits, the
+1. **Wallet → offchain guest:** a request with the channel, next sequence number, request ID, the
+   script to pay (what an address stands for) and the amount.
+2. **Offchain guest → settlement guest:** the same. The settlement guest checks the script, the limits, the
    chain's height and that nothing has spent the deposit, and answers with the unsigned settlement.
 3. **Offchain guest → wallet:** that settlement and a one-time FROST commitment.
 4. **Wallet → offchain guest:** the wallet builds the settlement again from its own records and
@@ -209,13 +213,17 @@ Both sides check these limits before they sign. They are agreed before the depos
 | `min_blocks_left` | 6 | H is fewer than 6 blocks away |
 | `max_fee_sats` | 1,000 | (before the deposit) the operator asks for a higher fee |
 
-A channel also takes at most 300 payments before it has to be settled, so that its ledger always
+Both also refuse an address that is not of an ordinary type (P2PKH, P2SH, P2WPKH, P2WSH or P2TR), because
+nodes might not pass on a settlement that pays it. There is no list of who may be paid.
+
+A channel also takes at most 250 payments before it has to be settled, so that its ledger always
 fits into the KV store.
 
 ### A receipt
 
 The settlement guest signs every field below with a separate receipt key, so a service can check a
-receipt without trusting the user. This is the receipt for S4 from
+receipt without trusting the user. It names the script that is paid, and the service has to know that
+as its own. This is the receipt for S4 from
 [fixtures/channel.json](fixtures/channel.json), which holds the whole example channel: keys, scripts,
 transactions S1 to S4 and their receipts.
 
@@ -226,15 +234,14 @@ transactions S1 to S4 and their receipts.
     "request": {
       "channel": "f8bcd4b21364205bbb6a0fdd38d60e07fa1cfb2e2c36aa44d2ebe0f4bf291776:0",
       "id": "payment-4",
-      "registry_version": 1,
+      "pay_to": "51202d10e802d16a38e438a3acd84205369a779c184493ad11db6daaa65b7d36bd2c",
       "sats": 5000,
-      "sequence": 4,
-      "service": "A"
+      "sequence": 4
     },
     "settlement_digest": "ac0aae94f049c4a4474f76937a26c65f44426fa1722324a2bf4fbdfe484403c1",
     "settlement_txid": "38fd0ccb5f158ce24d97a4f06c619874a982148ad02f92c12924b73c230ef598"
   },
-  "signature": "dd0587d0c1c0c65253b82d73208c29092b0ec876d595c6fe96ec093c2ada9c0d8111d479059c8e2be29fd7d4df1c0e854c48893edee229237d1e929a44642be5"
+  "signature": "17d7e81092548de0fe6528daae8c069e2ea51fec18e3290414003c75825f963732896259c51b84b7583450056014419486ebe6f46c9b09be2413970fed0a9a5d"
 }
 ```
 
@@ -303,7 +310,8 @@ refund that is waiting, if that pays less.
 
 - **The operator pays for the child, up to a limit.** A child costs at most `MAX_BUMP_SATS`, and never
   more than the services are owed. Without that, a user with many tiny channels could empty the fee
-  wallet. The user pays the 240 sats of the anchor.
+  wallet. But nothing stops users from paying themselves, and then the operator spends up to
+  `MAX_BUMP_SATS` on them. The user pays the 240 sats of the anchor.
 - **A settlement asked for earlier** with `settle` or `renew` waits for lower fees, until six blocks
   are left.
 - **Each settlement needs a coin of its own** in the fee wallet, because the child may spend nothing
@@ -320,9 +328,9 @@ refund that is waiting, if that pays less.
 | User | from block H + 1, take back everything that is not settled | broadcast a settlement, spend alone before H + 1, or touch another user's channel |
 | Whoever runs the enclave's host | switch it off, delete its stored data or put older data back | read or alter that data, sign anything, or take the user's money |
 | Whoever runs the enclave's node | hide or invent deposits and blocks, hold settlements back, and have the fee wallet pay miners up to its limits | take the user's money, or the fee wallet's |
-| Whoever releases the guests | all that an operator can: refuse payments, disappear, or settle any state the user signed, receipt or not | take the user's money, pay a script outside the registry, change the fee, or move the exit |
+| Whoever releases the guests | all that an operator can: refuse payments, disappear, or settle any state the user signed, receipt or not | take the user's money, pay anyone the user did not name, change the fee, or move the exit |
 | Service | prove what the operator owes it | make anyone settle |
-| Thief with the wallet's `data` folder | pay registered services, and take the rest from block H + 1 | spend elsewhere before then |
+| Thief with the wallet's `data` folder | pay themselves everything unspent at once, through the operator | take back what the operator already accepted for others, before block H + 1 |
 
 The user's money does not depend on the enclave: the wallet signs nothing that could take it, and
 leaves with its own file. What the enclave adds is for the services. Nobody can read the operator's

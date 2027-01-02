@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use bitcoin::secp256k1::{Keypair, XOnlyPublicKey};
-use bitcoin::{ScriptBuf, TapSighash, Transaction};
+use bitcoin::{Script, ScriptBuf, TapSighash, Transaction};
 use serde::{Deserialize, Serialize};
 
 use crate::channel::{Agreement, Channel, Report, State};
@@ -140,10 +140,10 @@ impl Wallet {
 
     /// A payment to ask the operator for. A known ID gives the original request back. There is
     /// one unacknowledged payment at a time, and none after agreeing to a renewal.
-    pub fn request(&self, id: &str, service: &str, sats: u64) -> Result<Request, Error> {
+    pub fn request(&self, id: &str, pay_to: &Script, sats: u64) -> Result<Request, Error> {
         let accepted = self.receipts().map(|r| &r.obligation.request);
         if let Some(known) = accepted.chain(self.pending()).find(|r| r.id == id) {
-            return if (known.service.as_str(), known.sats) == (service, sats) {
+            return if (&*known.pay_to, known.sats) == (pay_to, sats) {
                 Ok(known.clone())
             } else {
                 Err(Error::ReusedRequestId(id.into()))
@@ -157,10 +157,9 @@ impl Wallet {
         }
         Ok(Request {
             channel: self.data.channel.funding()?.outpoint,
-            registry_version: self.data.channel.agreement.registry.version,
             sequence: self.state().sequence + 1,
             id: id.into(),
-            service: service.into(),
+            pay_to: pay_to.into(),
             sats,
         })
     }
@@ -174,7 +173,7 @@ impl Wallet {
         tip: u32,
         half: impl FnOnce(TapSighash) -> Result<T, E>,
     ) -> Result<T, E> {
-        self.request(&request.id, &request.service, request.sats)?;
+        self.request(&request.id, &request.pay_to, request.sats)?;
         let channel = &self.data.channel;
         let before = self.state();
         let (state, expected) = channel.next(&before, request, tip)?;
