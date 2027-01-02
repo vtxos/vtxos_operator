@@ -35,7 +35,7 @@ pub enum Waiting {
         fee_sats: u64,
         vsize: u64,
     },
-    /// The user's refund.
+    /// The user's exit.
     Rival {
         fee_sats: u64,
         vsize: u64,

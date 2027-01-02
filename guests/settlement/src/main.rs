@@ -309,7 +309,7 @@ fn open(user: &str, joint_key: XOnlyPublicKey, open: Open) -> Result<Account> {
 
 /// Settles one channel if it is time to, or broadcasts again what is already settling it. It goes
 /// on while the mempool has something that spends the channel: that may be the settlement with too
-/// low a fee, or the user's refund.
+/// low a fee, or the user's exit.
 fn settle(user: &str, looked_from: u32, tip: u32, fees: &Result<Fees>) -> Result<()> {
     let mut account = Account::load(user)?.ok_or("there is no ledger")?;
     account.catch_up()?;

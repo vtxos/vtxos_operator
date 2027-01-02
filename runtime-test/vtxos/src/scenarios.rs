@@ -12,7 +12,7 @@ use crate::node::Node;
 use crate::Result;
 
 /// What the user pays the miners to leave alone.
-pub const REFUND_FEE_SATS: u64 = 500;
+pub const EXIT_FEE_SATS: u64 = 500;
 /// H, when the deposit confirms in block 102.
 const H: u32 = 130;
 
@@ -45,7 +45,7 @@ pub const ALL: [Scenario; 8] = [
     ("Operator disappears", operator_disappears),
     ("Late close", late_close),
     ("Stale close", stale_close),
-    ("Competing spends, refund first", refund_first),
+    ("Competing spends, exit first", exit_first),
     ("Competing spends, settlement first", settlement_first),
     ("Renewal to block 160", renewal),
     ("Deposit 1,440 blocks late", late_deposit),
@@ -181,13 +181,13 @@ impl World {
         drop(wallet);
         let mut wallet = Wallet::open(&dir.join("wallet.json"))?;
         let exit_height = wallet.channel().exit_height()?;
-        let refund = wallet.refund(home(&wallet), REFUND_FEE_SATS)?;
+        let exit = wallet.exit(home(&wallet), EXIT_FEE_SATS)?;
         node.mine_to(exit_height - 2)?;
         if node.height()? == exit_height - 2 {
-            let reason = node.check(&refund)?;
+            let reason = node.check(&exit)?;
             let early = ["non-final", "non-BIP68-final"].map(|reason| Err(reason.into()));
             expect(early.contains(&reason), "the mempool refuses an early exit")?;
-            let mined = node.mine_exactly(&[&refund]).err();
+            let mined = node.mine_exactly(&[&exit]).err();
             let mined = mined.map_or(String::new(), |error| error.to_string());
             expect(
                 mined.contains("bad-txns-nonfinal"),
@@ -195,10 +195,10 @@ impl World {
             )?;
             node.mine(1)?;
         }
-        let height = node.confirm(&refund)?;
+        let height = node.confirm(&exit)?;
         expect(height == exit_height, "the exit confirms on time")?;
-        let report = wallet.confirm(&refund, height)?;
-        Ok((height, refund.output[0].value.to_sat(), report))
+        let report = wallet.confirm(&exit, height)?;
+        Ok((height, exit.output[0].value.to_sat(), report))
     }
 
     /// Leaves with the change of whatever settled the channel.
@@ -218,9 +218,9 @@ impl World {
     /// Leaves with the whole deposit.
     fn leave_from_boarding(self) -> Result<Outcome> {
         let (exit_height, recovered_sats, report) = self.leave()?;
-        expect(report.spend == Spend::Refund, "the deposit was refunded")?;
+        expect(report.spend == Spend::Exit, "the user left alone")?;
         Ok(Outcome {
-            confirmed: format!("refund in block {exit_height}"),
+            confirmed: format!("exit in block {exit_height}"),
             exit_height,
             recovered_sats,
             shortfall: report.shortfall,
@@ -290,19 +290,19 @@ fn stale_close() -> Result<Outcome> {
     world.leave_after(&report)
 }
 
-/// Mines up to H with S4 and the refund both unspent, and shows that each is valid by itself.
+/// Mines up to H with S4 and the exit both unspent, and shows that each is valid by itself.
 fn both_valid() -> Result<(World, Transaction, Transaction)> {
     let mut world = World::paid()?;
     world.node.mine_to(H)?;
     let settlement = world.ledger.close()?;
-    let refund = world.wallet.refund(home(&world.wallet), REFUND_FEE_SATS)?;
-    for tx in [&settlement, &refund] {
+    let exit = world.wallet.exit(home(&world.wallet), EXIT_FEE_SATS)?;
+    for tx in [&settlement, &exit] {
         expect(
             world.node.check(tx)?.is_ok(),
             "either spend is valid in the next block",
         )?;
     }
-    Ok((world, settlement, refund))
+    Ok((world, settlement, exit))
 }
 
 /// Shows that a transaction has lost the output it wanted to spend.
@@ -317,48 +317,48 @@ fn too_late(node: &Node, tx: &Transaction) -> Result<()> {
     )
 }
 
-fn refund_first() -> Result<Outcome> {
-    let (mut world, settlement, refund) = both_valid()?;
-    let height = world.node.mine_exactly(&[&refund])?;
+fn exit_first() -> Result<Outcome> {
+    let (mut world, settlement, exit) = both_valid()?;
+    let height = world.node.mine_exactly(&[&exit])?;
     too_late(&world.node, &settlement)?;
-    let report = world.reconcile(&refund, height)?;
-    expect(report.spend == Spend::Refund, "the deposit was refunded")?;
+    let report = world.reconcile(&exit, height)?;
+    expect(report.spend == Spend::Exit, "the user left alone")?;
     Ok(Outcome {
-        confirmed: format!("refund in block {height}"),
+        confirmed: format!("exit in block {height}"),
         exit_height: height,
-        recovered_sats: refund.output[0].value.to_sat(),
+        recovered_sats: exit.output[0].value.to_sat(),
         shortfall: report.shortfall,
     })
 }
 
 /// The settlement wins, and the user leaves with its change in the same block.
 fn settlement_first() -> Result<Outcome> {
-    let (mut world, settlement, refund) = both_valid()?;
+    let (mut world, settlement, exit) = both_valid()?;
     let report = world.reconcile(&settlement, H + 1)?;
     let exit_height = world.wallet.channel().exit_height()?;
-    let exit = world.wallet.refund(home(&world.wallet), REFUND_FEE_SATS)?;
-    let height = world.node.mine_exactly(&[&settlement, &exit])?;
+    let from_change = world.wallet.exit(home(&world.wallet), EXIT_FEE_SATS)?;
+    let height = world.node.mine_exactly(&[&settlement, &from_change])?;
     expect(
         height == exit_height,
         "both confirm in the first exit block",
     )?;
-    too_late(&world.node, &refund)?;
+    too_late(&world.node, &exit)?;
     Ok(Outcome {
         confirmed: format!("S4 in block {height}"),
         exit_height,
-        recovered_sats: exit.output[0].value.to_sat(),
+        recovered_sats: from_change.output[0].value.to_sat(),
         shortfall: report.shortfall,
     })
 }
 
-/// The user agrees to a later exit, which then holds: block 131 no longer takes the refund.
+/// The user agrees to a later exit, which then holds: block 131 no longer takes one.
 fn renewal() -> Result<Outcome> {
     let mut world = World::paid()?;
     let tip = world.node.height()?;
     let settlement = fixture::renew(&mut world.wallet, &mut world.ledger, 160, tip)?;
     let report = world.confirm(&settlement)?;
     world.node.mine_to(H)?;
-    let exit = world.wallet.refund(home(&world.wallet), REFUND_FEE_SATS)?;
+    let exit = world.wallet.exit(home(&world.wallet), EXIT_FEE_SATS)?;
     let refused = world.node.check(&exit)? == Err("non-final".into());
     expect(refused, "the old exit block is gone")?;
     world.leave_after(&report)

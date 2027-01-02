@@ -239,8 +239,8 @@ impl Wallet {
 
     /// Leaves alone. Valid from [`Channel::exit_height`] on, whatever the operator does, and the
     /// user picks the fee then.
-    pub fn refund(&self, to: ScriptBuf, fee_sats: u64) -> Result<Transaction, Error> {
-        self.data.channel.refund(&self.data.user_key, to, fee_sats)
+    pub fn exit(&self, to: ScriptBuf, fee_sats: u64) -> Result<Transaction, Error> {
+        self.data.channel.exit(&self.data.user_key, to, fee_sats)
     }
 
     /// Records a confirmed spend of the channel, and carries on with the change if there is any.

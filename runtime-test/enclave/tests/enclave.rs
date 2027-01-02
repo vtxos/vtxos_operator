@@ -25,7 +25,7 @@ use vtxos::node::{reachable_address, Node, HOST};
 use vtxos::scenarios::home;
 use vtxos_client::Error;
 
-/// The last block in which a refund cannot contest a settlement, when the deposit is in block 102.
+/// The last block in which an exit cannot contest a settlement, when the deposit is in block 102.
 const H: u32 = 130;
 /// From here on a settlement has only just enough time.
 const LAST_CALL: u32 = H - 6;
@@ -309,7 +309,7 @@ fn a_channel_is_settled_without_its_user_by_the_next_release() {
     let report = user.wallet.confirm(&spend, height).unwrap();
     assert_eq!(report.spend, Spend::Settled(4));
     world.node.mine_to(H - 1).unwrap();
-    let exit = user.wallet.refund(home(&user.wallet), 500).unwrap();
+    let exit = user.wallet.exit(home(&user.wallet), 500).unwrap();
     let early = world.node.check(&exit).unwrap();
     assert_eq!(early, Err("non-final".into()));
     world.node.mine(1).unwrap();
@@ -537,14 +537,14 @@ fn a_renewed_channel_goes_on() {
 /// An operator that was away for too long. The user took everything back, and the ledger says
 /// whom that cost what.
 #[test]
-fn a_refund_that_came_first_is_written_down() {
+fn an_exit_that_came_first_is_written_down() {
     let world = World::new();
     let first = world.enclave("1");
     let mut user = User::boarded(&world, &first, "a user who takes it back");
     user.pay_all(102);
     world.stop(first);
     world.node.mine_to(H).unwrap();
-    let exit = user.wallet.refund(home(&user.wallet), 500).unwrap();
+    let exit = user.wallet.exit(home(&user.wallet), 500).unwrap();
     assert_eq!(world.node.confirm(&exit).unwrap(), H + 1);
     assert_eq!(exit.output[0].value.to_sat(), 99_500);
 
@@ -553,7 +553,7 @@ fn a_refund_that_came_first_is_written_down() {
     let status = user.remote.status().unwrap();
     assert_eq!(status.channel.funding, None);
     let report = &status.reports[0];
-    assert_eq!((report.spend, report.height), (Spend::Refund, H + 1));
+    assert_eq!((report.spend, report.height), (Spend::Exit, H + 1));
     let owed = amounts([("A", 25_000), ("B", 10_000), ("C", 10_000)]);
     assert_eq!(report.shortfall, owed);
 
@@ -662,9 +662,9 @@ fn an_empty_fee_wallet_holds_nobody_else_up() {
     }
 }
 
-/// The enclave was off until it was too late, and the refund got to the mempool first.
+/// The enclave was off until it was too late, and the exit got to the mempool first.
 #[test]
-fn a_waiting_refund_is_outbid() {
+fn a_waiting_exit_is_outbid() {
     let world = World::new();
     let first = world.enclave("1");
     let mut user = User::boarded(&world, &first, "a user who is quick");
@@ -672,12 +672,12 @@ fn a_waiting_refund_is_outbid() {
     world.fee_coin();
     world.stop(first);
     world.node.mine_to(H).unwrap();
-    let refund = user.wallet.refund(home(&user.wallet), 1_500).unwrap();
-    world.node.broadcast(&refund).unwrap();
+    let exit = user.wallet.exit(home(&user.wallet), 1_500).unwrap();
+    world.node.broadcast(&exit).unwrap();
 
     let _second = world.enclave("1");
     world.holds(settlement(&user.wallet));
-    assert!(!world.node.holds(refund.compute_txid()));
+    assert!(!world.node.holds(exit.compute_txid()));
 }
 
 /// Everything the guests write to their logs from now on, in all tests.

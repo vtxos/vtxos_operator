@@ -947,15 +947,15 @@ fn leaving_needs_only_the_wallets_file() {
     let (dir, mut wallet, mut ledger) = example();
     pay(&mut wallet, &mut ledger, 1);
     let to = script_of("A");
-    let refund = wallet.refund(to.clone(), 500).unwrap();
+    let exit = wallet.exit(to.clone(), 500).unwrap();
     drop((wallet, ledger));
 
     let wallet = Wallet::open(&dir.join("wallet.json")).unwrap();
-    assert_eq!(wallet.refund(to.clone(), 500).unwrap(), refund);
-    assert_eq!(refund.output[0].value.to_sat(), 99_500);
-    let broke = wallet.refund(to.clone(), 100_001);
+    assert_eq!(wallet.exit(to.clone(), 500).unwrap(), exit);
+    assert_eq!(exit.output[0].value.to_sat(), 99_500);
+    let broke = wallet.exit(to.clone(), 100_001);
     assert_eq!(broke, Err(Error::InsufficientFunds));
-    let dust = wallet.refund(to, 99_700);
+    let dust = wallet.exit(to, 99_700);
     assert_eq!(dust, Err(Error::Dust { sats: 300 }));
 }
 
@@ -1004,7 +1004,7 @@ fn reconciling_names_what_each_service_is_still_owed() {
     pay(&mut wallet, &mut ledger, 1);
     let stale = ledger.clone().close().unwrap();
     pay(&mut wallet, &mut ledger, 4);
-    let refunded = wallet.refund(script_of("B"), 99_000).unwrap();
+    let exited = wallet.exit(script_of("B"), 99_000).unwrap();
     let mut left = ledger.clone();
 
     let unrelated = fixture::deposit(script_of("A"));
@@ -1019,9 +1019,9 @@ fn reconciling_names_what_each_service_is_still_owed() {
     assert_eq!(funding.value_sats, 78_760);
     assert_eq!(wallet.confirm(&stale, 110), Ok(report));
 
-    let report = left.confirm(&refunded, 131).unwrap();
-    assert_eq!(report.spend, Spend::Refund);
-    // This refund happens to pay B 1,000, which counts.
+    let report = left.confirm(&exited, 131).unwrap();
+    assert_eq!(report.spend, Spend::Exit);
+    // This exit happens to pay B 1,000, which counts.
     let short = fixture::amounts([("A", 25_000), ("B", 9_000), ("C", 10_000)]);
     assert_eq!(report.shortfall, short);
     assert_eq!((&left.channel().funding, left.due()), (&None, None));
@@ -1058,8 +1058,8 @@ fn an_old_backup_still_finds_the_change() {
     let funding = restored.channel().funding().unwrap();
     assert_eq!(funding.value_sats, 68_760);
     assert_eq!(restored.channel().exit_height(), Ok(H + 1));
-    let refund = restored.refund(script_of("A"), 500).unwrap();
-    assert_eq!(refund.output[0].value.to_sat(), 68_260);
+    let exit = restored.exit(script_of("A"), 500).unwrap();
+    assert_eq!(exit.output[0].value.to_sat(), 68_260);
 }
 
 // Renewal.
@@ -1238,17 +1238,17 @@ fn a_waiting_child_is_replaced_only_by_one_that_is_worth_it() {
 }
 
 #[test]
-fn a_refund_is_outbid_or_left_alone() {
-    let refund = |fee_sats, vsize| Waiting::Rival { fee_sats, vsize };
+fn an_exit_is_outbid_or_left_alone() {
+    let exit = |fee_sats, vsize| Waiting::Rival { fee_sats, vsize };
     // It costs 3.57 sat/vB, which both together have to beat by a tenth.
     let least = (550 * BOTH).div_ceil(140) - FEE_SATS;
-    let at_the_least = fee(1_000, refund(500, 140), 50_000);
+    let at_the_least = fee(1_000, exit(500, 140), 50_000);
     assert_eq!(at_the_least, Some(least..=least));
     // A large one has to be beaten in all.
     let least = 5_000 + BOTH - FEE_SATS;
-    let at_the_least = fee(1_000, refund(5_000, 10_000), 50_000);
+    let at_the_least = fee(1_000, exit(5_000, 10_000), 50_000);
     assert_eq!(at_the_least, Some(least..=least));
-    assert_eq!(fee(50_000, refund(500, 140), 500), None);
+    assert_eq!(fee(50_000, exit(500, 140), 500), None);
 }
 
 #[test]

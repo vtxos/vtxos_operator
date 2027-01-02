@@ -306,7 +306,7 @@ fee wallet's coin ──────┘
 The settlement guest adds such a child by itself when six blocks or fewer are left before H and a
 service is owed something. It aims for the rate that the node estimates for two blocks, and a quarter
 more for each block that goes by, and replaces a child that pays too little. After H it can push out a
-refund that is waiting, if that pays less.
+exit that is waiting, if that pays less.
 
 - **The operator pays for the child, up to a limit.** A child costs at most `MAX_BUMP_SATS`, and never
   more than the services are owed. Without that, a user with many tiny channels could empty the fee

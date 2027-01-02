@@ -40,7 +40,7 @@ fn normal_close() {
 
 #[test]
 fn operator_disappears() {
-    let confirmed = "refund in block 131";
+    let confirmed = "exit in block 131";
     ends("Operator disappears", confirmed, 131, 99_500, &EVERYTHING);
 }
 
@@ -56,9 +56,9 @@ fn stale_close() {
 }
 
 #[test]
-fn competing_spends_refund_first() {
-    let name = "Competing spends, refund first";
-    ends(name, "refund in block 131", 131, 99_500, &EVERYTHING);
+fn competing_spends_exit_first() {
+    let name = "Competing spends, exit first";
+    ends(name, "exit in block 131", 131, 99_500, &EVERYTHING);
 }
 
 #[test]
@@ -75,7 +75,7 @@ fn renewal() {
 #[test]
 fn late_deposit() {
     let name = "Deposit 1,440 blocks late";
-    ends(name, "refund in block 1571", 1_571, 99_500, &[]);
+    ends(name, "exit in block 1571", 1_571, 99_500, &[]);
 }
 
 // Transactions, one rule at a time.
@@ -100,7 +100,7 @@ fn an_exit_cannot_claim_an_earlier_block() {
     let mut world = World::paid().unwrap();
     let key = own_key(SEEDS[0]);
     let boarding = world.wallet.channel().clone();
-    let from_boarding = world.wallet.refund(home(&world.wallet), 500).unwrap();
+    let from_boarding = world.wallet.exit(home(&world.wallet), 500).unwrap();
     // One block less than the script asks for, which the next block (130) would allow.
     let mut early = from_boarding.clone();
     early.input[0].sequence = Sequence::from_height(DELAY - 1);
@@ -110,7 +110,7 @@ fn an_exit_cannot_claim_an_earlier_block() {
 
     world.settle().unwrap();
     let change = world.wallet.channel().clone();
-    let from_change = world.wallet.refund(home(&world.wallet), 500).unwrap();
+    let from_change = world.wallet.exit(home(&world.wallet), 500).unwrap();
     assert_eq!(from_change.lock_time, LockTime::from_consensus(H));
     for (lock_time, sequence) in [
         (H - 1, Sequence::ENABLE_LOCKTIME_NO_RBF),
@@ -263,9 +263,9 @@ fn a_better_child_replaces_the_one_that_waits() {
     assert_eq!(world.node.confirmed(&settlement).unwrap(), height);
 }
 
-/// From H on, the settlement needs a child to push out a refund that came first.
+/// From H on, the settlement needs a child to push out an exit that came first.
 #[test]
-fn a_refund_that_waits_is_outbid_unless_it_pays_more() {
+fn an_exit_that_waits_is_outbid_unless_it_pays_more() {
     let mut world = World::paid().unwrap();
     let key = fixture::fee_key();
     let coin = fee_coin(&world, &key, 40_000);
@@ -274,12 +274,12 @@ fn a_refund_that_waits_is_outbid_unless_it_pays_more() {
     let vsize = vsize.signed_vsize(&settlement);
     world.node.mine_to(H).unwrap();
 
-    let refund = |fee| world.wallet.refund(home(&world.wallet), fee).unwrap();
-    let rival = |refund: &Transaction, fee_sats| Waiting::Rival {
+    let exit = |fee| world.wallet.exit(home(&world.wallet), fee).unwrap();
+    let rival = |exit: &Transaction, fee_sats| Waiting::Rival {
         fee_sats,
-        vsize: refund.vsize() as u64,
+        vsize: exit.vsize() as u64,
     };
-    let (cheap, dear) = (refund(2_000), refund(20_000));
+    let (cheap, dear) = (exit(2_000), exit(20_000));
     world.node.broadcast(&cheap).unwrap();
     assert!(world.node.broadcast(&settlement).is_err());
     let fee = bump::fee(1_000, vsize, 1_000, rival(&cheap, 2_000), 30_000).unwrap();

@@ -29,20 +29,20 @@ Reproduce with `vtxos scenarios`. All but the last run make the four payments fi
 | Scenario | What spent the deposit | Earliest recovery block | User recovers | Service shortfall |
 |---|---|---:|---:|---|
 | Normal close | S4 in block 103 | 131 | 53,260 | none |
-| Operator disappears | refund in block 131 | 131 | 99,500 | A 25,000, B 10,000, C 10,000 |
+| Operator disappears | exit in block 131 | 131 | 99,500 | A 25,000, B 10,000, C 10,000 |
 | Late close | S4 in block 130 | 131 | 53,260 | none |
 | Stale close | S1 in block 103 | 131 | 78,260 | A 5,000, B 10,000, C 10,000 |
-| Competing spends, refund first | refund in block 131 | 131 | 99,500 | A 25,000, B 10,000, C 10,000 |
+| Competing spends, exit first | exit in block 131 | 131 | 99,500 | A 25,000, B 10,000, C 10,000 |
 | Competing spends, settlement first | S4 in block 131 | 131 | 53,260 | none |
 | Renewal to block 160 | S4 in block 103 | 161 | 53,260 | none |
-| Deposit 1,440 blocks late | refund in block 1571 | 1571 | 99,500 | none |
+| Deposit 1,440 blocks late | exit in block 1571 | 1571 | 99,500 | none |
 
 - **Every exit confirmed in the earliest block.** In five of the runs it was first tried one block
   too early, and both the mempool and a block refused it. The other three were already at block 130,
   the last one before the exit.
 - **No exit needed the operator.** Except in the two competing runs, the wallet was restarted first,
   from its own file. That file has no part of the joint key in it.
-- **Competing spends.** After block 130 the refund and S4 are each valid. Whichever confirmed first,
+- **Competing spends.** After block 130 the exit and S4 are each valid. Whichever confirmed first,
   Core then refused the other, because the deposit was already spent.
 - **Late deposit.** About ten days of blocks passed between making the address and the deposit. The
   channel still lasted its full 29 blocks.
@@ -125,8 +125,8 @@ Core. `scripts/test-enclave.sh` runs the other 12, with both guests in the real 
 | A crash before the broadcast | The next enclave broadcasts what the last one had stored |
 | Two users at once | Each has a channel of their own, and neither can pay from or claim the other's |
 | Renewal | Payments go on from the change, and the operator settles at the new height |
-| A refund that came first | The ledger names what each service is still owed |
+| An exit that came first | The ledger names what each service is still owed |
 | Fees that rise | S4 is refused alone, and raised block by block until it confirms. The logs have neither the fee key nor the transaction |
 | An empty fee wallet | Every channel is still closed in the ledger, and each coin that arrives pays for one settlement |
-| A refund that waits | After H, S4 and its child push it out of the mempool |
+| An exit that waits | After H, S4 and its child push it out of the mempool |
 | The command line, twice | The README's walkthrough, and every other command, one process each |

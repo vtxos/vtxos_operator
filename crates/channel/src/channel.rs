@@ -95,7 +95,7 @@ pub enum Spend {
     /// By the settlement of this state.
     Settled(u64),
     /// By the user alone.
-    Refund,
+    Exit,
     /// By a settlement this side has no record of, as after restoring an old backup.
     Unknown,
 }
@@ -170,7 +170,7 @@ impl Channel {
         self.funding.as_ref().map(|f| f.outpoint) == Some(receipt.obligation.request.channel)
     }
 
-    /// H, the last block in which a refund cannot contest a settlement.
+    /// H, the last block in which an exit cannot contest a settlement.
     pub fn expiry_height(&self) -> Result<u32, Error> {
         match self.policy.expiry {
             Expiry::Delay(blocks) => (self.funding()?.height)
@@ -180,7 +180,7 @@ impl Channel {
         }
     }
 
-    /// The first block that can contain the user's refund.
+    /// The first block that can contain the user's exit.
     pub fn exit_height(&self) -> Result<u32, Error> {
         Ok((self.expiry_height()? + 1).max(self.funding()?.height))
     }
@@ -193,11 +193,11 @@ impl Channel {
     }
 
     /// The unsigned settlement of a state: the anchor, one output per paid service, sorted by
-    /// script, then the change, which the user can take alone after `change_height`.
+    /// script, then the change, which the user can take alone after `expiry_height`.
     ///
     /// Version 3 lets it have one small unconfirmed child, so nobody can use the anchor to make
     /// raising the fee expensive.
-    pub fn settlement(&self, state: &State, change_height: u32) -> Result<Transaction, Error> {
+    pub fn settlement(&self, state: &State, expiry_height: u32) -> Result<Transaction, Error> {
         let funding = self.funding()?;
         let output = |sats, script_pubkey| TxOut {
             value: Amount::from_sat(sats),
@@ -213,7 +213,7 @@ impl Channel {
             change = change.checked_sub(*sats).ok_or(Error::InsufficientFunds)?;
             outputs.push(output(*sats, script.clone()));
         }
-        outputs.push(output(change, self.change(change_height).script_pubkey()));
+        outputs.push(output(change, self.change(expiry_height).script_pubkey()));
 
         let scripts: BTreeSet<_> = outputs.iter().map(|o| &o.script_pubkey).collect();
         if scripts.len() != outputs.len() {
@@ -432,12 +432,7 @@ impl Channel {
 
     /// The user's way out: everything in the channel, less a fee, to `to`. It needs the user's own
     /// key and nothing from the operator.
-    pub fn refund(
-        &self,
-        key: &Keypair,
-        to: ScriptBuf,
-        fee_sats: u64,
-    ) -> Result<Transaction, Error> {
+    pub fn exit(&self, key: &Keypair, to: ScriptBuf, fee_sats: u64) -> Result<Transaction, Error> {
         let funding = self.funding()?;
         let (lock_time, sequence) = match self.policy.expiry {
             Expiry::Delay(blocks) => (LockTime::ZERO, Sequence::from_height(blocks)),
@@ -492,12 +487,12 @@ impl Channel {
     /// the same keys and its own exit block, or this one with nothing left in it.
     ///
     /// `owed` is the last state this side accepted, `known` every state it signed, and
-    /// `change_heights` the exit blocks it agreed to.
+    /// `expiry_heights` every H it agreed to.
     pub fn reconcile(
         &self,
         owed: &State,
         known: &[State],
-        change_heights: &[u32],
+        expiry_heights: &[u32],
         spend: &Transaction,
         height: u32,
     ) -> Result<(Report, Channel), Error> {
@@ -507,7 +502,7 @@ impl Channel {
             .ok_or(Error::UnrelatedSpend)?;
         let txid = spend.compute_txid();
         let settles = |state: &&State| {
-            change_heights.iter().any(|height| {
+            expiry_heights.iter().any(|height| {
                 let tx = self.settlement(state, *height);
                 tx.is_ok_and(|tx| tx.compute_txid() == txid)
             })
@@ -517,7 +512,7 @@ impl Channel {
         let start = State::default();
         let how = match known.iter().chain([&start]).find(settles) {
             Some(state) => Spend::Settled(state.sequence),
-            None if leaf == Some(self.policy.unilateral_leaf().as_script()) => Spend::Refund,
+            None if leaf == Some(self.policy.unilateral_leaf().as_script()) => Spend::Exit,
             None => Spend::Unknown,
         };
 
@@ -536,8 +531,8 @@ impl Channel {
             funding: None,
             ..self.clone()
         };
-        let successor = change_heights.iter().find_map(|change_height| {
-            let policy = self.change(*change_height);
+        let successor = expiry_heights.iter().find_map(|expiry_height| {
+            let policy = self.change(*expiry_height);
             let change = Self {
                 policy,
                 ..empty.clone()

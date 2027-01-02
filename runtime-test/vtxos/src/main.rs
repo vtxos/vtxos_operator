@@ -15,7 +15,7 @@ use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use vtxos::enclave::{Remote, WalletRecord, TARGET};
 use vtxos::node::{reachable_address, Node, URL};
-use vtxos::scenarios::{home, thousands, REFUND_FEE_SATS};
+use vtxos::scenarios::{home, thousands, EXIT_FEE_SATS};
 use vtxos::{bench, scenarios, Result};
 
 const USAGE: &str = "\
@@ -65,7 +65,7 @@ fn run(arguments: &[&str]) -> Result<()> {
         ["settle"] => settle(),
         ["renew", height] => renew(height.parse()?),
         ["mine", blocks] => mine(blocks.parse()?),
-        ["recover"] => recover(REFUND_FEE_SATS),
+        ["recover"] => recover(EXIT_FEE_SATS),
         ["recover", fee] => recover(fee.parse()?),
         ["down"] => node()?.stop(),
         ["scenarios"] => print(&scenarios::table()?),
@@ -140,7 +140,7 @@ fn describe(report: &Report) {
             )
         }
         Spend::Settled(n) => println!("block {height}: settled S{n} ({txid})"),
-        Spend::Refund => println!("block {height}: the user left alone ({txid})"),
+        Spend::Exit => println!("block {height}: the user left alone ({txid})"),
         Spend::Unknown => println!("block {height}: settled a state not on file ({txid})"),
     }
     for (script, sats) in shortfall {
@@ -338,7 +338,7 @@ fn mine(blocks: u32) -> Result<()> {
 fn recover(fee_sats: u64) -> Result<()> {
     let node = node()?;
     let mut wallet = wallet(&node)?;
-    let exit = wallet.refund(home(&wallet), fee_sats)?;
+    let exit = wallet.exit(home(&wallet), fee_sats)?;
     let (first, next) = (wallet.channel().exit_height()?, node.height()? + 1);
     if next < first {
         let wait = first - next;
