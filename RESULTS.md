@@ -100,16 +100,16 @@ wallets and the node. Reproduce with
 | 1 | 36 |
 | 4 | 93 |
 
-Each payment is two messages each way, one joint signature, one stored ledger and one receipt.
+Each payment is two messages each way, one joint signature, one stored channel record and one receipt.
 The wallet sends the next one when it has the receipt. Two things make these numbers better than a
 deployment's, and one makes them worse:
 
-- The KV store is in memory. Every payment reads the ledger once for the proposal and once to accept it,
+- The KV store is in memory. Every payment reads the channel record once for the proposal and once to accept it,
   and writes it once, so a real store adds three round trips.
 - The wallet is on the same machine, so there is no network between it and the enclave.
 - The runtime was built for development, with little optimisation.
 
-A ledger is stored whole, so payments get slower as a channel fills up. These are averages over the
+A channel record is stored whole, so payments get slower as a channel fills up. These are averages over the
 first few hundred of a channel.
 
 ## Tests
@@ -125,8 +125,8 @@ Core. `scripts/test-enclave.sh` runs the other 12, with both guests in the real 
 | A crash before the broadcast | The next enclave broadcasts what the last one had stored |
 | Two users at once | Each has a channel of their own, and neither can pay from or claim the other's |
 | Renewal | Payments go on from the change, and the operator settles at the new height |
-| An exit that came first | The ledger names what each service is still owed |
+| An exit that came first | The channel record names what each service is still owed |
 | Fees that rise | S4 is refused alone, and raised block by block until it confirms. The logs have neither the fee key nor the transaction |
-| An empty fee wallet | Every channel is still closed in the ledger, and each coin that arrives pays for one settlement |
+| An empty fee wallet | Every channel is still closed in its channel record, and each coin that arrives pays for one settlement |
 | An exit that waits | After H, S4 and its child push it out of the mempool |
 | The command line, twice | The README's walkthrough, and every other command, one process each |

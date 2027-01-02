@@ -1,5 +1,5 @@
 //! The operator's rules for one user's channel, and its record of what was paid. The settlement
-//! guest keeps one ledger for each user.
+//! guest stores one of these for each user.
 //!
 //! No private key is in here and nothing is signed here. Every change is made in memory, and the
 //! caller stores it before acting on it.
@@ -15,8 +15,8 @@ use crate::policy::Policy;
 use crate::Error;
 
 /// Payments one channel takes before it has to be settled, and how many older ones stay on record
-/// after that. The settlement guest stores a ledger as one value of at most 384 KiB, and one that
-/// did not fit could not be settled either.
+/// after that. The settlement guest stores a channel manager as one value of at most 384 KiB, and
+/// one that did not fit could not be settled either.
 // ponytail: some 500 bytes each, read and written with every payment. Keep each obligation under a
 // key of its own to lift the limit.
 pub const MAX_PAYMENTS: usize = 250;
@@ -24,8 +24,9 @@ pub const MAX_PAYMENTS: usize = 250;
 /// How many earlier channels' reports stay on record, for the same reason.
 pub const MAX_REPORTS: usize = 20;
 
+/// The operator's side of one channel. There is one for each user, not one for all of them.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Ledger {
+pub struct ChannelManager {
     channel: Channel,
     /// The last accepted state.
     state: State,
@@ -41,7 +42,7 @@ pub struct Ledger {
     reports: Vec<Report>,
 }
 
-impl Ledger {
+impl ChannelManager {
     pub fn new(policy: Policy, agreement: Agreement) -> Result<Self, Error> {
         Ok(Self {
             channel: Channel::new(policy, agreement)?,
@@ -155,7 +156,7 @@ impl Ledger {
         Ok(obligation)
     }
 
-    /// Whether this is the joint key's signature on a transaction this ledger built itself.
+    /// Whether this is the joint key's signature on a transaction this manager built itself.
     fn verify(&self, tx: &Transaction, signature: &Signature) -> Result<(), Error> {
         let digest = Message::from(self.channel.joint_digest(tx)?);
         SECP256K1

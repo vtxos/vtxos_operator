@@ -534,8 +534,8 @@ fn a_renewed_channel_goes_on() {
     world.holds(settlement(&user.wallet));
 }
 
-/// An operator that was away for too long. The user took everything back, and the ledger says
-/// whom that cost what.
+/// An operator that was away for too long. The user took everything back, and the channel
+/// record says whom that cost what.
 #[test]
 fn an_exit_that_came_first_is_written_down() {
     let world = World::new();

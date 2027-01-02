@@ -1,6 +1,6 @@
 [package]
 name = "settlement"
-description = "The guest that keeps every user's ledger and settles it on chain"
+description = "The guest that keeps every user's channel record and settles it on chain"
 version = "0.1.0"
 edition = "2021"
 publish = false

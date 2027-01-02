@@ -127,7 +127,7 @@ wallet ───TLS──▶ offchain guest ───call──▶ settlement gu
 |---|---|---|
 | Wallet | the user's key, and half of the joint key | checks every settlement before it signs |
 | Offchain guest | nothing | talks to the wallet, and has the runtime sign with the other half |
-| Settlement guest | every user's ledger, in the runtime's KV store | checks requests, signs receipts, settles |
+| Settlement guest | every user's channel record, in the runtime's KV store | checks requests, signs receipts, settles |
 | Bitcoin node | the chain | tells the settlement guest what confirmed, and broadcasts for it |
 
 Each guest is a file of its own, measured into a register of its own. The wallet checks those
@@ -177,7 +177,7 @@ settlement replaces an older one and never builds on it.
    refuses any difference. It signs its half with `SIGHASH_DEFAULT`, saves that it did, and only then
    sends it.
 5. **Offchain guest → settlement guest:** the completed signature. The settlement guest builds the
-   transaction once more from its own ledger, verifies the signature on it, stores both the state and
+   transaction once more from its own channel record, verifies the signature on it, stores both the state and
    the signature, and only then signs a receipt.
 6. **Offchain guest → wallet:** the receipt.
 
@@ -198,7 +198,7 @@ nobody signed in. When a channel owes a service something and six blocks or fewe
    then, it [pays the rest](#the-signed-fee-can-become-too-low).
 3. The change goes on as the next channel, with the same H.
 
-A new release of either guest finds the ledgers where the last one left them, and settles for users
+A new release of either guest finds the channel records where the last one left them, and settles for users
 who never come back.
 
 ### When payments stop
@@ -216,7 +216,7 @@ Both sides check these limits before they sign. They are agreed before the depos
 Both also refuse an address that is not of an ordinary type (P2PKH, P2SH, P2WPKH, P2WSH or P2TR), because
 nodes might not pass on a settlement that pays it. There is no list of who may be paid.
 
-A channel also takes at most 250 payments before it has to be settled, so that its ledger always
+A channel also takes at most 250 payments before it has to be settled, so that its channel record always
 fits into the KV store.
 
 ### A receipt
@@ -334,7 +334,7 @@ exit that is waiting, if that pays less.
 
 The user's money does not depend on the enclave: the wallet signs nothing that could take it, and
 leaves with its own file. What the enclave adds is for the services. Nobody can read the operator's
-keys out of it, or change its ledger by hand.
+keys out of it, or change its channel record by hand.
 
 Each side trusts its own node for which transactions confirmed, and where. Wait until a reorganisation
 of the deposit is unlikely before the first payment. If the deposit moved to another block, its own
@@ -375,7 +375,7 @@ one block, because this is regtest.
 
 - `crates/channel`: the rules, with no access to a chain, a network or the joint key. Scripts are in
   `policy.rs`, transactions, checks and limits in `channel.rs`, raising fees in `bump.rs`, the two sides in `wallet.rs` and
-  `ledger.rs`, and what they send each other in `messages.rs`.
+  `channel_manager.rs`, and what they send each other in `messages.rs`.
 - `guests/offchain`, `guests/settlement`: the two guests.
 - `runtime-test/vtxos`: the command line, the wallet's connection to an enclave, the node container, the
   scenarios and the benchmarks.

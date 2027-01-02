@@ -203,7 +203,7 @@ fn a_fee_that_became_too_low_is_paid_by_a_child() {
     let key = fixture::service_key("A");
     let coin = fee_coin(&world, &key, 20_000);
     let channel = world.wallet.channel().clone();
-    let settlement = world.ledger.close().unwrap();
+    let settlement = world.manager.close().unwrap();
     let refusal = world.node.check(&settlement).unwrap();
     assert_eq!(refusal, Err("min relay fee not met".into()));
 
@@ -237,7 +237,7 @@ fn a_better_child_replaces_the_one_that_waits() {
         fee_coin(&world, &key, 30_000),
     ];
     let channel = world.wallet.channel().clone();
-    let settlement = world.ledger.close().unwrap();
+    let settlement = world.manager.close().unwrap();
     let vsize = channel.signed_vsize(&settlement);
     world.node.broadcast(&settlement).unwrap();
 
@@ -270,7 +270,7 @@ fn an_exit_that_waits_is_outbid_unless_it_pays_more() {
     let key = fixture::fee_key();
     let coin = fee_coin(&world, &key, 40_000);
     let vsize = world.wallet.channel().clone();
-    let settlement = world.ledger.close().unwrap();
+    let settlement = world.manager.close().unwrap();
     let vsize = vsize.signed_vsize(&settlement);
     world.node.mine_to(H).unwrap();
 

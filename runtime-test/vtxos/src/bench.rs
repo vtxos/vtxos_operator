@@ -82,10 +82,10 @@ pub fn run(case: &Case) -> Result<Row> {
 
     let (mut payments, mut stopped_by) = (0, None);
     while payments < case.payments {
-        let (wallet, ledger) = (&mut world.wallet, &mut world.ledger);
+        let (wallet, manager) = (&mut world.wallet, &mut world.manager);
         let service = &services[payments % services.len()];
         let id = format!("payment-{payments}");
-        match fixture::pay(wallet, ledger, &id, service, SATS, tip) {
+        match fixture::pay(wallet, manager, &id, service, SATS, tip) {
             Ok(_) => payments += 1,
             Err(error) => {
                 stopped_by = Some(error);

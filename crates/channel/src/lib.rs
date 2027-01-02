@@ -7,8 +7,8 @@
 
 pub mod bump;
 mod channel;
+pub mod channel_manager;
 pub mod fixture;
-pub mod ledger;
 mod messages;
 pub mod policy;
 mod store;
@@ -17,7 +17,7 @@ mod wallet;
 use std::fmt;
 
 pub use channel::{Agreement, Channel, Funding, Limits, Report, Spend, State, ANCHOR_SATS};
-pub use ledger::Ledger;
+pub use channel_manager::ChannelManager;
 pub use messages::{Answer, Commitment, Half, Obligation, Open, Proposal, Proposed, Receipt};
 pub use messages::{Renewal, Request, Status};
 pub use store::Saved;

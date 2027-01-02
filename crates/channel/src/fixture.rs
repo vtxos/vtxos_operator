@@ -16,7 +16,7 @@ use bitcoin::{Address, Amount, Network, ScriptBuf, TapSighash, Transaction, TxIn
 use serde_json::{json, Value};
 
 use crate::policy::{Expiry, Policy};
-use crate::{own_key, Agreement, Error, Ledger, Limits, Obligation, Receipt, Wallet};
+use crate::{own_key, Agreement, ChannelManager, Error, Limits, Obligation, Receipt, Wallet};
 
 /// Of the user's exit key, and of the operator's receipt key.
 pub const SEEDS: [&[u8; 32]; 2] = [
@@ -87,57 +87,61 @@ pub fn deposit(script: ScriptBuf) -> Transaction {
 }
 
 /// Both sides of a new channel, with the wallet's file in `dir`.
-pub fn open(dir: &Path, delay: u16, agreement: Agreement) -> Result<(Wallet, Ledger), Error> {
+pub fn open(
+    dir: &Path,
+    delay: u16,
+    agreement: Agreement,
+) -> Result<(Wallet, ChannelManager), Error> {
     let (user_key, joint_key) = (own_key(SEEDS[0]), joint_key().x_only_public_key().0);
     let policy = Policy {
         joint_key,
         user_key: user_key.x_only_public_key().0,
         expiry: Expiry::Delay(delay),
     };
-    let ledger = Ledger::new(policy, agreement.clone())?;
+    let manager = ChannelManager::new(policy, agreement.clone())?;
     let path = dir.join("wallet.json");
     let wallet = Wallet::create(&path, user_key, joint_key, delay, agreement)?;
-    Ok((wallet, ledger))
+    Ok((wallet, manager))
 }
 
 /// Tells both sides of the deposit.
 pub fn record_funding(
     wallet: &mut Wallet,
-    ledger: &mut Ledger,
+    manager: &mut ChannelManager,
     deposit: &Transaction,
     height: u32,
 ) -> Result<(), Error> {
     wallet.record_funding(deposit, height)?;
     let outpoint = wallet.channel().funding()?.outpoint;
     let output = &deposit.output[outpoint.vout as usize];
-    ledger.record_funding(outpoint, output, height)
+    manager.record_funding(outpoint, output, height)
 }
 
 /// The same, with a deposit in block 102.
-pub fn boarded(dir: &Path, agreement: Agreement) -> Result<(Wallet, Ledger), Error> {
-    let (mut wallet, mut ledger) = open(dir, DELAY, agreement)?;
+pub fn boarded(dir: &Path, agreement: Agreement) -> Result<(Wallet, ChannelManager), Error> {
+    let (mut wallet, mut manager) = open(dir, DELAY, agreement)?;
     let deposit = deposit(wallet.channel().policy.script_pubkey());
-    record_funding(&mut wallet, &mut ledger, &deposit, 102)?;
-    Ok((wallet, ledger))
+    record_funding(&mut wallet, &mut manager, &deposit, 102)?;
+    Ok((wallet, manager))
 }
 
 /// One payment, in the order its messages travel. Running it again with the same ID finishes the
 /// same payment, or returns the same receipt.
 pub fn pay(
     wallet: &mut Wallet,
-    ledger: &mut Ledger,
+    manager: &mut ChannelManager,
     id: &str,
     service: &str,
     sats: u64,
     tip: u32,
 ) -> Result<Receipt, Error> {
     let request = wallet.request(id, &service_script(service), sats)?;
-    let obligation = match ledger.accepted(&request)? {
+    let obligation = match manager.accepted(&request)? {
         Some(known) => known,
         None => {
-            let (tx, _) = ledger.propose(&request, tip)?;
+            let (tx, _) = manager.propose(&request, tip)?;
             let signature = wallet.sign(&request, &tx, tip, sign)?;
-            ledger.accept(&request, &signature, tip)?
+            manager.accept(&request, &signature, tip)?
         }
     };
     let receipt = receipt(obligation);
@@ -148,14 +152,14 @@ pub fn pay(
 /// Moves the exit to a later block. Returns the transaction to broadcast.
 pub fn renew(
     wallet: &mut Wallet,
-    ledger: &mut Ledger,
+    manager: &mut ChannelManager,
     expiry_height: u32,
     tip: u32,
 ) -> Result<Transaction, Error> {
     let renewal = wallet.renewal_request(expiry_height)?;
-    let (tx, _) = ledger.propose_renewal(&renewal, tip)?;
+    let (tx, _) = manager.propose_renewal(&renewal, tip)?;
     let signature = wallet.sign_renewal(&renewal, &tx, tip, sign)?;
-    ledger.accept_renewal(&renewal, &signature, tip)
+    manager.accept_renewal(&renewal, &signature, tip)
 }
 
 /// A folder for one run's state files, deleted when dropped.
@@ -189,7 +193,7 @@ impl Drop for TempDir {
 /// change to the protocol shows up as a change to the file.
 pub fn json() -> Result<Value, Error> {
     let dir = TempDir::new()?;
-    let (mut wallet, mut ledger) = boarded(&dir, example_agreement())?;
+    let (mut wallet, mut manager) = boarded(&dir, example_agreement())?;
     let channel = wallet.channel().clone();
     let (funding, expiry_height) = (channel.funding()?.clone(), channel.expiry_height()?);
 
@@ -197,7 +201,7 @@ pub fn json() -> Result<Value, Error> {
     let mut change_script = None;
     for (n, (service, sats)) in (1..).zip(PAYMENTS) {
         let id = format!("payment-{n}");
-        let receipt = pay(&mut wallet, &mut ledger, &id, service, sats, 102)?;
+        let receipt = pay(&mut wallet, &mut manager, &id, service, sats, 102)?;
         let state = wallet.state();
         let tx = channel.settlement(&state, expiry_height)?;
         let change = tx.output.last().ok_or(Error::NotCanonical)?;

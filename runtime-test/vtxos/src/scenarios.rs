@@ -6,7 +6,7 @@ use std::fmt::Write;
 use bitcoin::secp256k1::SECP256K1;
 use bitcoin::{ScriptBuf, Transaction};
 use channel::fixture::{self, service_script, TempDir, DELAY, DEPOSIT_SATS, FEE_SATS, PAYMENTS};
-use channel::{Agreement, Ledger, Receipt, Report, Spend, Wallet, ANCHOR_SATS};
+use channel::{Agreement, ChannelManager, Receipt, Report, Spend, Wallet, ANCHOR_SATS};
 
 use crate::node::Node;
 use crate::Result;
@@ -16,14 +16,14 @@ pub const EXIT_FEE_SATS: u64 = 500;
 /// H, when the deposit confirms in block 102.
 const H: u32 = 130;
 
-/// One user, the operator's ledger for them, and one node. There is no enclave here: these runs
-/// are about the chain, and about what either side makes of it.
+/// One user, the operator's channel manager for them, and one node. There is no enclave here:
+/// these runs are about the chain, and about what either side makes of it.
 pub struct World {
     pub node: Node,
     pub wallet: Wallet,
-    pub ledger: Ledger,
-    /// The ledger after each payment. The settlement guest keeps only the last one.
-    pub older: Vec<Ledger>,
+    pub manager: ChannelManager,
+    /// The manager after each payment. The settlement guest keeps only the last one.
+    pub older: Vec<ChannelManager>,
     dir: TempDir,
 }
 
@@ -113,15 +113,15 @@ impl World {
         // The first coinbase becomes spendable in block 102.
         node.mine(101)?;
         let dir = TempDir::new()?;
-        let (mut wallet, mut ledger) = fixture::open(&dir, DELAY, agreement)?;
+        let (mut wallet, mut manager) = fixture::open(&dir, DELAY, agreement)?;
         node.mine(late)?;
         let script = wallet.channel().policy.script_pubkey();
         let (deposit, height) = node.deposit(&script, DEPOSIT_SATS)?;
-        fixture::record_funding(&mut wallet, &mut ledger, &deposit, height)?;
+        fixture::record_funding(&mut wallet, &mut manager, &deposit, height)?;
         Ok(Self {
             node,
             wallet,
-            ledger,
+            manager,
             older: vec![],
             dir,
         })
@@ -129,9 +129,9 @@ impl World {
 
     pub fn pay(&mut self, id: &str, service: &str, sats: u64) -> Result<Receipt> {
         let tip = self.node.height()?;
-        let (wallet, ledger) = (&mut self.wallet, &mut self.ledger);
-        let receipt = fixture::pay(wallet, ledger, id, service, sats, tip)?;
-        self.older.push(self.ledger.clone());
+        let (wallet, manager) = (&mut self.wallet, &mut self.manager);
+        let receipt = fixture::pay(wallet, manager, id, service, sats, tip)?;
+        self.older.push(self.manager.clone());
         Ok(receipt)
     }
 
@@ -146,13 +146,13 @@ impl World {
 
     /// Tells both sides what confirmed. Each works out on its own what it means.
     pub fn reconcile(&mut self, spend: &Transaction, height: u32) -> Result<Report> {
-        let report = self.ledger.record_spend(spend, height)?;
+        let report = self.manager.record_spend(spend, height)?;
         expect(
             self.wallet.record_spend(spend, height)? == report,
             "both sides agree on what confirmed",
         )?;
         expect(
-            self.wallet.channel() == self.ledger.channel(),
+            self.wallet.channel() == self.manager.channel(),
             "both sides carry on with the same channel",
         )?;
         Ok(report)
@@ -160,7 +160,7 @@ impl World {
 
     /// The operator settles the latest state.
     pub fn settle(&mut self) -> Result<(Transaction, Report)> {
-        let settlement = self.ledger.close()?;
+        let settlement = self.manager.close()?;
         let report = self.confirm(&settlement)?;
         Ok((settlement, report))
     }
@@ -294,7 +294,7 @@ fn stale_close() -> Result<Outcome> {
 fn both_valid() -> Result<(World, Transaction, Transaction)> {
     let mut world = World::paid()?;
     world.node.mine_to(H)?;
-    let settlement = world.ledger.close()?;
+    let settlement = world.manager.close()?;
     let exit = world.wallet.exit(home(&world.wallet), EXIT_FEE_SATS)?;
     for tx in [&settlement, &exit] {
         expect(
@@ -355,7 +355,7 @@ fn settlement_first() -> Result<Outcome> {
 fn renewal() -> Result<Outcome> {
     let mut world = World::paid()?;
     let tip = world.node.height()?;
-    let settlement = fixture::renew(&mut world.wallet, &mut world.ledger, 160, tip)?;
+    let settlement = fixture::renew(&mut world.wallet, &mut world.manager, 160, tip)?;
     let report = world.confirm(&settlement)?;
     world.node.mine_to(H)?;
     let exit = world.wallet.exit(home(&world.wallet), EXIT_FEE_SATS)?;

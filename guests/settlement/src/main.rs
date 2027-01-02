@@ -1,4 +1,4 @@
-//! The settlement guest: every user's ledger, and the way to the chain.
+//! The settlement guest: every user's channel record, and the way to the chain.
 //!
 //! The offchain guest calls it for the user who signed in. It checks what is asked, keeps what was
 //! agreed in the KV store, and signs the receipts. Once a minute it settles the channels that are
@@ -21,7 +21,9 @@ use bitcoin::secp256k1::{Keypair, XOnlyPublicKey, SECP256K1};
 use bitcoin::{OutPoint, Transaction};
 use channel::bump;
 use channel::policy::{Expiry, Policy};
-use channel::{Agreement, Error, Ledger, Open, Proposed, Receipt, Renewal, Request, Status};
+use channel::{
+    Agreement, ChannelManager, Error, Open, Proposed, Receipt, Renewal, Request, Status,
+};
 use enclave_wit::callee::wasi::keyvalue::atomics::{swap, Cas, CasError};
 use enclave_wit::callee::wasi::keyvalue::store;
 use enclave_wit::callee::Guest;
@@ -32,7 +34,7 @@ use serde_json::{json, Value};
 pub type Result<T> = std::result::Result<T, String>;
 
 /// Who to look at, and from which block height: everyone whose channel owes a service something.
-/// A tick reads this instead of every ledger there is.
+/// A tick reads this instead of every channel record there is.
 // ponytail: one value of at most 384 KiB, so some 5,000 such users at a time. Split it by height
 // when there are more.
 const DUE: &str = "due";
@@ -116,41 +118,41 @@ fn look_at(user: &str, from: Option<u32>) -> Result<()> {
     replace(cas, &due)
 }
 
-/// One user's ledger, out of the KV store.
+/// One user's channel record, out of the KV store.
 struct Account {
     user: String,
-    ledger: Ledger,
-    /// When the stored ledger is due. [`DUE`] has that height, or an earlier one.
+    manager: ChannelManager,
+    /// When the stored channel record is due. [`DUE`] has that height, or an earlier one.
     due: Option<u32>,
-    /// Replaces the ledger as it was read. Used up by the first time it is stored.
+    /// Replaces the channel record as it was read. Used up by the first time it is stored.
     swap_handle: Option<Cas>,
 }
 
 impl Account {
     fn load(user: &str) -> Result<Option<Self>> {
-        let (ledger, cas) = read::<Ledger>(&format!("channel/{user}"))?;
-        Ok(ledger.map(|ledger| Self {
+        let (manager, cas) = read::<ChannelManager>(&format!("channel/{user}"))?;
+        Ok(manager.map(|manager| Self {
             user: user.into(),
-            due: ledger.due(),
-            ledger,
+            due: manager.due(),
+            manager,
             swap_handle: Some(cas),
         }))
     }
 
-    /// Stores the ledger, and when to look at it. Whichever comes first is the one that, if it
-    /// were the only one, would have a tick look too early and not too late.
+    /// Stores the channel record, and when to look at it. Whichever comes first is the one that,
+    /// if it were the only one, would have a tick look too early and not too late.
     fn save(&mut self) -> Result<()> {
-        let due = self.ledger.due();
+        let due = self.manager.due();
         let sooner = due.unwrap_or(u32::MAX) < self.due.unwrap_or(u32::MAX);
         if sooner {
             look_at(&self.user, due)?;
         }
         let cas = match self.swap_handle.take() {
             Some(cas) => cas,
-            // A new ledger, or one that this run has stored before.
-            None => read::<Ledger>(&format!("channel/{}", self.user))?.1,
+            // A new channel record, or one that this run has stored before.
+            None => read::<ChannelManager>(&format!("channel/{}", self.user))?.1,
         };
-        replace(cas, &self.ledger)?;
+        replace(cas, &self.manager)?;
         if due != self.due && !sooner {
             look_at(&self.user, due)?;
         }
@@ -161,7 +163,7 @@ impl Account {
     /// Follows the channel to the output it is in now. Returns the chain's height, or `None` if
     /// there is no deposit, or the mempool has a transaction that spends it.
     fn catch_up(&mut self) -> Result<Option<u32>> {
-        while let Some(funding) = self.ledger.channel().funding.clone() {
+        while let Some(funding) = self.manager.channel().funding.clone() {
             if let Some(found) = blockchain::unspent(funding.outpoint)? {
                 let blocks = found.confirmations.checked_sub(1);
                 let blocks = blocks.ok_or("the deposit is no longer confirmed")?;
@@ -170,7 +172,7 @@ impl Account {
             let Some((spend, height)) = blockchain::spender(funding.outpoint)? else {
                 return Ok(None);
             };
-            let report = self.ledger.record_spend(&spend, height).map_err(text)?;
+            let report = self.manager.record_spend(&spend, height).map_err(text)?;
             self.save()?;
             eprintln!("{}: {}", self.user, json!(report));
         }
@@ -185,7 +187,7 @@ impl Account {
 
     fn record_funding(&mut self, deposit: OutPoint) -> Result<()> {
         self.catch_up()?;
-        let channel = self.ledger.channel();
+        let channel = self.manager.channel();
         if channel.funding.as_ref().map(|f| f.outpoint) == Some(deposit) {
             return Ok(());
         }
@@ -194,7 +196,7 @@ impl Account {
         if found.coinbase {
             return Err("a block reward cannot be spent for 100 blocks".into());
         }
-        let funded = (self.ledger).record_funding(deposit, &found.output, found.height()?);
+        let funded = (self.manager).record_funding(deposit, &found.output, found.height()?);
         funded.map_err(text)?;
         self.save_or_abort();
         Ok(())
@@ -202,30 +204,30 @@ impl Account {
 
     fn propose(&mut self, request: &Request) -> Result<Proposed> {
         let key = receipt_key()?;
-        if let Some(known) = self.ledger.accepted(request).map_err(text)? {
+        if let Some(known) = self.manager.accepted(request).map_err(text)? {
             return Ok(Proposed::Accepted(Receipt::sign(known, &key)));
         }
         // Before anything is signed: the wallet would take no receipt by another key.
-        if key.x_only_public_key().0 != self.ledger.channel().agreement.receipt_key {
+        if key.x_only_public_key().0 != self.manager.channel().agreement.receipt_key {
             return Err("receipts have a new key since this channel was opened: close it".into());
         }
         let tip = self.tip()?;
-        let (tx, digest) = self.ledger.propose(request, tip).map_err(text)?;
+        let (tx, digest) = self.manager.propose(request, tip).map_err(text)?;
         Ok(Proposed::Sign(tx, digest))
     }
 
     fn accept(&mut self, request: &Request, signature: &Signature) -> Result<Receipt> {
         let (key, tip) = (receipt_key()?, self.tip()?);
-        let obligation = self.ledger.accept(request, signature, tip);
+        let obligation = self.manager.accept(request, signature, tip);
         let obligation = obligation.map_err(text)?;
         self.save_or_abort();
         Ok(Receipt::sign(obligation, &key))
     }
 
-    /// Stores the ledger before anybody is told of what changed. If that fails nobody knows
+    /// Stores the channel record before anybody is told of what changed. If that fails nobody knows
     /// whether it is stored, and a guest that breaks off is what tells the caller just that.
     fn save_or_abort(&mut self) {
-        self.save().expect("storing the ledger");
+        self.save().expect("storing the channel record");
     }
 
     /// Stores that this transaction ends the channel, and only then broadcasts it: once it is
@@ -248,10 +250,10 @@ impl Account {
     ///
     /// The child is not stored. It owes nobody anything, and the node knows which one is waiting.
     fn raise(&self, settlement: &Transaction, tip: u32, fees: &Fees) -> Result<()> {
-        let channel = self.ledger.channel();
+        let channel = self.manager.channel();
         let window = channel.agreement.limits.min_blocks_left;
         let blocks_left = channel.expiry_height().map_err(text)?.saturating_sub(tip);
-        let most_sats = self.ledger.owed_sats().min(fees.most_sats);
+        let most_sats = self.manager.owed_sats().min(fees.most_sats);
         if blocks_left > window || most_sats == 0 {
             return Ok(());
         }
@@ -272,10 +274,10 @@ impl Account {
 
     fn status(&self) -> Status {
         Status {
-            channel: self.ledger.channel().clone(),
-            state: self.ledger.state().clone(),
-            closing: self.ledger.closing().map(Transaction::compute_txid),
-            reports: self.ledger.reports().to_vec(),
+            channel: self.manager.channel().clone(),
+            state: self.manager.state().clone(),
+            closing: self.manager.closing().map(Transaction::compute_txid),
+            reports: self.manager.reports().to_vec(),
         }
     }
 }
@@ -290,7 +292,7 @@ fn open(user: &str, joint_key: XOnlyPublicKey, open: Open) -> Result<Account> {
     let mut account = match Account::load(user)? {
         Some(mut account) => {
             account.catch_up()?;
-            match account.ledger.reopen(policy, agreement()?) {
+            match account.manager.reopen(policy, agreement()?) {
                 Err(Error::WrongFunding) => return Ok(account),
                 reopened => reopened.map_err(text)?,
             }
@@ -298,7 +300,7 @@ fn open(user: &str, joint_key: XOnlyPublicKey, open: Open) -> Result<Account> {
         }
         None => Account {
             user: user.into(),
-            ledger: Ledger::new(policy, agreement()?).map_err(text)?,
+            manager: ChannelManager::new(policy, agreement()?).map_err(text)?,
             due: None,
             swap_handle: None,
         },
@@ -311,12 +313,12 @@ fn open(user: &str, joint_key: XOnlyPublicKey, open: Open) -> Result<Account> {
 /// on while the mempool has something that spends the channel: that may be the settlement with too
 /// low a fee, or the user's exit.
 fn settle(user: &str, looked_from: u32, tip: u32, fees: &Result<Fees>) -> Result<()> {
-    let mut account = Account::load(user)?.ok_or("there is no ledger")?;
+    let mut account = Account::load(user)?.ok_or("there is no channel record")?;
     account.catch_up()?;
-    match account.ledger.due() {
+    match account.manager.due() {
         Some(due) if due <= tip => {
-            let already_closing = account.ledger.closing().is_some();
-            let tx = account.ledger.close().map_err(text)?;
+            let already_closing = account.manager.closing().is_some();
+            let tx = account.manager.close().map_err(text)?;
             match already_closing {
                 true => account.broadcast(&tx),
                 false => account.end(&tx)?,
@@ -352,19 +354,21 @@ impl Guest for Settlement {
             }
             "propose_renewal" => {
                 let (renewal, tip): (Renewal, _) = (parse(&message)?, account.tip()?);
-                let proposed = account.ledger.propose_renewal(&renewal, tip);
+                let proposed = account.manager.propose_renewal(&renewal, tip);
                 return answer(&proposed.map_err(text)?);
             }
             "accept_renewal" => {
                 let (renewal, signature) = parse(&message)?;
                 let tip = account.tip()?;
-                let tx = account.ledger.accept_renewal(&renewal, &signature, tip);
-                account.end(&tx.map_err(text)?).expect("storing the ledger");
+                let tx = account.manager.accept_renewal(&renewal, &signature, tip);
+                account
+                    .end(&tx.map_err(text)?)
+                    .expect("storing the channel record");
             }
             "close" => {
                 account.catch_up()?;
-                let tx = account.ledger.close().map_err(text)?;
-                account.end(&tx).expect("storing the ledger");
+                let tx = account.manager.close().map_err(text)?;
+                account.end(&tx).expect("storing the channel record");
             }
             "status" => drop(account.catch_up()?),
             _ => return Err(format!("no method {method}")),
