@@ -104,8 +104,8 @@ Each payment is two messages each way, one joint signature, one stored ledger an
 The wallet sends the next one when it has the receipt. Two things make these numbers better than a
 deployment's, and one makes them worse:
 
-- The bucket is in memory. Every payment reads the ledger once for the proposal and once to accept it,
-  and writes it once, so a real bucket adds three round trips.
+- The KV store is in memory. Every payment reads the ledger once for the proposal and once to accept it,
+  and writes it once, so a real store adds three round trips.
 - The wallet is on the same machine, so there is no network between it and the enclave.
 - The runtime was built for development, with little optimisation.
 

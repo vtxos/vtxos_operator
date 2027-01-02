@@ -16,8 +16,7 @@ use channel::fixture::{
 };
 use channel::{own_key, Answer, Receipt, Request, Spend, Status, Wallet};
 use dev_enclave::target;
-use enclave_runtime::store::backend::memory::MemoryBackend;
-use enclave_runtime::store::error::StoreError;
+use enclave_runtime::keyvalue::memory::MemoryTable;
 use enclave_runtime::testing::Enclave;
 use serde_json::{json, Value};
 use tokio::runtime::Runtime;
@@ -87,12 +86,12 @@ impl Line {
     }
 }
 
-/// A chain, a bucket, and the enclaves that come and go.
+/// A chain, a KV store, and the enclaves that come and go.
 struct World {
     node: Node,
     line: Arc<Line>,
     node_url: String,
-    bucket: MemoryBackend,
+    table: MemoryTable,
     runtime: Runtime,
 }
 
@@ -110,14 +109,14 @@ impl World {
             node,
             node_url: format!("http://{}/", line.to(address)),
             line,
-            bucket: MemoryBackend::new(),
+            table: MemoryTable::new(),
             runtime: Runtime::new().unwrap(),
         }
     }
 
     fn enclave(&self, release: &str) -> Enclave {
         let (node, tick) = (&self.node_url, Duration::from_millis(100));
-        let enclave = dev_enclave::start(node, &self.bucket, release, tick);
+        let enclave = dev_enclave::start(node, &self.table, release, tick);
         self.runtime.block_on(enclave).unwrap()
     }
 
@@ -248,10 +247,6 @@ impl User {
 
 fn public(key: &Keypair) -> XOnlyPublicKey {
     key.x_only_public_key().0
-}
-
-fn lost() -> StoreError {
-    StoreError::IoTimeout
 }
 
 /// The gRPC status a call ended with, and why.
@@ -406,9 +401,9 @@ fn a_receipt_means_it_is_stored() {
 
     for (n, (id, stored)) in (2..).zip([("p2", false), ("p3", true)]) {
         if stored {
-            world.bucket.fail_next_put_after_storing(lost());
+            world.table.fail_next_put_after_storing();
         } else {
-            world.bucket.fail_next_put(lost());
+            world.table.fail_next_put();
         }
         let (code, why) = failure(user.pay(id, "B", 1_000, 102));
         assert_eq!(code, UNAVAILABLE, "{why}");
@@ -436,7 +431,7 @@ fn a_settlement_is_stored_before_it_is_broadcast() {
     user.pay_all(102);
     let s4 = settlement(&user.wallet);
 
-    world.bucket.fail_next_put(lost());
+    world.table.fail_next_put();
     assert_eq!(failure(user.remote.close()).0, UNAVAILABLE);
     world.let_it_tick();
     assert!(!world.node.holds(s4), "this was never stored");

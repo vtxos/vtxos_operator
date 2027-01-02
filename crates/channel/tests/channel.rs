@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 
 use channel::bump::{self, Coin, Waiting, CHILD_VSIZE};
 use channel::fixture::{self, TempDir, DELAY, DEPOSIT_SATS, FEE_SATS, PAYMENTS, SEEDS};
-use channel::ledger::MAX_PAYMENTS;
+use channel::ledger::{MAX_PAYMENTS, MAX_REPORTS};
 use channel::policy::{Expiry, NUMS};
 use channel::{
     own_key, Agreement, Error, Ledger, Obligation, Receipt, Renewal, Request, Spend, State, Wallet,
@@ -652,16 +652,23 @@ fn a_full_ledger_still_fits_in_the_store() {
     assert_eq!(ledger.propose(&one_more, TIP), Err(Error::HistoryFull));
 
     let close = ledger.close().unwrap();
-    let size = serde_json::to_vec(&ledger).unwrap().len();
-    // What is left has room for some thousand reports on earlier channels.
-    assert!(size < 3_700_000, "{size} bytes, and 4 MiB is the limit");
-    ledger.confirm(&close, 103).unwrap();
+    let closed = json!(ledger);
+    let report = json!(ledger.confirm(&close, 103).unwrap());
+    let mut full = closed.clone();
+    full["reports"] = vec![report; MAX_REPORTS].into();
+    let size = full.to_string().len();
+    assert!(size < 384 << 10, "{size} bytes, and 384 KiB is the limit");
+    // One more report, and the oldest is gone.
+    let mut full: Ledger = serde_json::from_value(full).unwrap();
+    full.confirm(&close, 104).unwrap();
+    assert_eq!(full.reports().len(), MAX_REPORTS);
+    assert_eq!(full.reports().last().unwrap().height, 104);
     let kept = json!(ledger)["obligations"].as_array().unwrap().clone();
     assert_eq!(kept.len(), MAX_PAYMENTS);
     assert!(kept[0]["request"]["id"]
         .as_str()
         .unwrap()
-        .starts_with("3000"));
+        .starts_with("0300"));
 }
 
 #[test]

@@ -1,12 +1,12 @@
 //! An enclave for the `vtxos` command line, on this machine. Run it in the folder of `vtxos up`.
 //!
 //! It reads the node's address there and writes what a wallet has to know of the enclave. Its
-//! bucket is in memory: stop it, and the operator and everything it knew are gone.
+//! KV store is in memory: stop it, and the operator and everything it knew are gone.
 
 use std::fs;
 use std::time::Duration;
 
-use enclave_runtime::store::backend::memory::MemoryBackend;
+use enclave_runtime::keyvalue::memory::MemoryTable;
 use vtxos::enclave::TARGET;
 use vtxos::node::URL;
 use vtxos::Result;
@@ -18,7 +18,7 @@ const TICK: Duration = Duration::from_secs(1);
 async fn main() -> Result<()> {
     let node = fs::read_to_string(URL)
         .map_err(|error| format!("{URL}: {error}; run `vtxos up` in this folder first"))?;
-    let enclave = dev_enclave::start(&node, &MemoryBackend::new(), "1", TICK).await?;
+    let enclave = dev_enclave::start(&node, &MemoryTable::new(), "1", TICK).await?;
     let target = dev_enclave::target(&enclave);
     // Renamed, so that whoever waits for the file finds all of it.
     fs::write("data/enclave.tmp", serde_json::to_vec_pretty(&target)?)?;

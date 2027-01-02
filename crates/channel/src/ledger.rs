@@ -15,11 +15,14 @@ use crate::policy::Policy;
 use crate::Error;
 
 /// Payments one channel takes before it has to be settled, and how many older ones stay on record
-/// after that. The settlement guest stores a ledger as one value of at most 4 MiB, and one that
+/// after that. The settlement guest stores a ledger as one value of at most 384 KiB, and one that
 /// did not fit could not be settled either.
 // ponytail: some 500 bytes each, read and written with every payment. Keep each obligation under a
 // key of its own to lift the limit.
-pub const MAX_PAYMENTS: usize = 3_000;
+pub const MAX_PAYMENTS: usize = 300;
+
+/// How many earlier channels' reports stay on record, for the same reason.
+pub const MAX_REPORTS: usize = 20;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Ledger {
@@ -224,6 +227,8 @@ impl Ledger {
         self.closing = None;
         self.renewal = None;
         self.reports.push(report.clone());
+        let forgotten = self.reports.len().saturating_sub(MAX_REPORTS);
+        self.reports.drain(..forgotten);
         Ok(report)
     }
 }

@@ -209,7 +209,7 @@ Both sides check these limits before they sign. They are agreed before the depos
 | `min_blocks_left` | 6 | H is fewer than 6 blocks away |
 | `max_fee_sats` | 1,000 | (before the deposit) the operator asks for a higher fee |
 
-A channel also takes at most 3,000 payments before it has to be settled, so that its ledger always
+A channel also takes at most 300 payments before it has to be settled, so that its ledger always
 fits into the KV store.
 
 ### A receipt

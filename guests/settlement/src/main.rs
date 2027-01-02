@@ -22,7 +22,8 @@ use bitcoin::{OutPoint, Transaction};
 use channel::bump;
 use channel::policy::{Expiry, Policy};
 use channel::{Agreement, Error, Ledger, Open, Proposed, Receipt, Renewal, Request, Status};
-use enclave_wit::callee::wasi::keyvalue::store::{self, Bucket};
+use enclave_wit::callee::wasi::keyvalue::atomics::{swap, Cas, CasError};
+use enclave_wit::callee::wasi::keyvalue::store;
 use enclave_wit::callee::Guest;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -32,7 +33,7 @@ pub type Result<T> = std::result::Result<T, String>;
 
 /// Who to look at, and from which block height: everyone whose channel owes a service something.
 /// A tick reads this instead of every ledger there is.
-// ponytail: one value of at most 4 MiB, so some 50,000 such users at a time. Split it by height
+// ponytail: one value of at most 384 KiB, so some 5,000 such users at a time. Split it by height
 // when there are more.
 const DUE: &str = "due";
 
@@ -88,29 +89,31 @@ fn answer(value: &impl Serialize) -> Result<Vec<u8>> {
     serde_json::to_vec(value).map_err(text)
 }
 
-fn bucket() -> Result<Bucket> {
-    store::open("default").map_err(|error| format!("the KV store: {error:?}"))
+/// What is stored at a key, and the handle that replaces it, if nobody else has by then.
+fn read<T: DeserializeOwned>(key: &str) -> Result<(Option<T>, Cas)> {
+    let failed = |error| format!("reading {key}: {error:?}");
+    let bucket = store::open("default").map_err(failed)?;
+    let cas = Cas::new(&bucket, key).map_err(failed)?;
+    let value = cas.current().map_err(failed)?;
+    Ok((value.map(|value| parse(&value)).transpose()?, cas))
 }
 
-fn read<T: DeserializeOwned>(key: &str) -> Result<Option<T>> {
-    let value = bucket()?.get(key);
-    let value = value.map_err(|error| format!("reading {key}: {error:?}"))?;
-    value.map(|value| parse(&value)).transpose()
-}
-
-fn write(key: &str, value: &impl Serialize) -> Result<()> {
-    let written = bucket()?.set(key, &answer(value)?);
-    written.map_err(|error| format!("writing {key}: {error:?}"))
+fn replace(cas: Cas, value: &impl Serialize) -> Result<()> {
+    swap(cas, &answer(value)?).map_err(|error| match error {
+        CasError::StoreError(error) => format!("writing to the KV store: {error:?}"),
+        CasError::CasFailed(_) => "the stored value has changed since it was read".into(),
+    })
 }
 
 /// Sets the height from which to look at a user, or that there is no need to.
 fn look_at(user: &str, from: Option<u32>) -> Result<()> {
-    let mut due: BTreeMap<String, u32> = read(DUE)?.unwrap_or_default();
+    let (due, cas) = read::<BTreeMap<String, u32>>(DUE)?;
+    let mut due = due.unwrap_or_default();
     match from {
         Some(height) => due.insert(user.into(), height),
         None => due.remove(user),
     };
-    write(DUE, &due)
+    replace(cas, &due)
 }
 
 /// One user's ledger, out of the KV store.
@@ -119,15 +122,18 @@ struct Account {
     ledger: Ledger,
     /// When the stored ledger is due. [`DUE`] has that height, or an earlier one.
     due: Option<u32>,
+    /// Replaces the ledger as it was read. Used up by the first time it is stored.
+    stored: Option<Cas>,
 }
 
 impl Account {
     fn load(user: &str) -> Result<Option<Self>> {
-        let ledger: Option<Ledger> = read(&format!("channel/{user}"))?;
+        let (ledger, cas) = read::<Ledger>(&format!("channel/{user}"))?;
         Ok(ledger.map(|ledger| Self {
             user: user.into(),
             due: ledger.due(),
             ledger,
+            stored: Some(cas),
         }))
     }
 
@@ -139,7 +145,12 @@ impl Account {
         if sooner {
             look_at(&self.user, due)?;
         }
-        write(&format!("channel/{}", self.user), &self.ledger)?;
+        let cas = match self.stored.take() {
+            Some(cas) => cas,
+            // A new ledger, or one that this run has stored before.
+            None => read::<Ledger>(&format!("channel/{}", self.user))?.1,
+        };
+        replace(cas, &self.ledger)?;
         if due != self.due && !sooner {
             look_at(&self.user, due)?;
         }
@@ -289,6 +300,7 @@ fn open(user: &str, joint_key: XOnlyPublicKey, open: Open) -> Result<Account> {
             user: user.into(),
             ledger: Ledger::new(policy, agreement()?).map_err(text)?,
             due: None,
+            stored: None,
         },
     };
     account.store();
@@ -366,7 +378,7 @@ impl Guest for Settlement {
         if let Err(error) = fee_wallet().and_then(|wallet| wallet.watch()) {
             eprintln!("the fee wallet: {error}");
         }
-        let due: BTreeMap<String, u32> = read(DUE)?.unwrap_or_default();
+        let due: BTreeMap<String, u32> = read(DUE)?.0.unwrap_or_default();
         if due.is_empty() {
             return Ok(());
         }

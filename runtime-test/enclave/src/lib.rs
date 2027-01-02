@@ -2,7 +2,7 @@
 //!
 //! Real here: the runtime and the guests, attestation and pinning, registration and sign-in,
 //! signing, and the KV store's encryption. Not real: the chain the attestation goes back to, the
-//! operator's master key, and the bucket, which is in memory.
+//! operator's master key, and the KV store's table, which is in memory.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -12,8 +12,8 @@ use bitcoin::hex::DisplayHex;
 use channel::fixture::{example_agreement, fee_key, SEEDS};
 use channel::own_key;
 use enclave_runtime::env::with_settings_section;
+use enclave_runtime::keyvalue::memory::MemoryTable;
 use enclave_runtime::serve::egress::admit_dev_host;
-use enclave_runtime::store::backend::memory::MemoryBackend;
 use enclave_runtime::testing::Enclave;
 use enclave_runtime::{Guest, GUEST_ID_SETTING};
 use serde_json::json;
@@ -31,11 +31,11 @@ fn built(guest: &str) -> Result<Vec<u8>> {
     })
 }
 
-/// Starts an enclave that settles through the node at this URL. What it keeps goes to `bucket`,
+/// Starts an enclave that settles through the node at this URL. What it keeps goes to `table`,
 /// where the next one finds it. Another `release` has another build of the settlement guest.
 pub async fn start(
     node_url: &str,
-    bucket: &MemoryBackend,
+    table: &MemoryTable,
     release: &str,
     tick_every: Duration,
 ) -> Result<Enclave> {
@@ -58,7 +58,7 @@ pub async fn start(
     let settlement = with_settings_section(&built("settlement")?, &settings);
     let enclave = Enclave::builder(built("offchain")?)
         .guest(Guest::new(settlement)?)
-        .key_value(Arc::new(bucket.clone()))
+        .key_value(Arc::new(table.clone()))
         .tick_every(tick_every);
     Ok(enclave.start().await?)
 }
